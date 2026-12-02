@@ -6,7 +6,7 @@
   <p><strong>Open-Source Non-Custodial Execution SDK &amp; Trading Router Toolkit for Robinhood Mainnet (<code>#4663</code>)</strong></p>
 
   <p>
-    <a href="#running-tests"><img src="https://img.shields.io/badge/CI-Node%2022%20%7C%20TypeScript-0ea5e9?style=flat-square" alt="CI" /></a>
+    <a href="https://github.com/warpdexproject/warpdex-agent-kit/actions/workflows/ci.yml"><img src="https://github.com/warpdexproject/warpdex-agent-kit/actions/workflows/ci.yml/badge.svg" alt="WarpDEX SDK CI" /></a>
     <a href="#verified-contracts-robinhood-mainnet-4663"><img src="https://img.shields.io/badge/Network-Robinhood%20Mainnet%20%234663-10b981?style=flat-square" alt="Chain" /></a>
     <a href="https://robin.etherscan.io/address/0xfD17b82C7896329De26617eC1593c05721d14513#code"><img src="https://img.shields.io/badge/WarpdexAggregator-Verified%20Exact%20Match-6366f1?style=flat-square" alt="Contract" /></a>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-f59e0b?style=flat-square" alt="License" /></a>
@@ -151,7 +151,7 @@ const tx = buildWarpdexSnipeTx({
 
 ### 4. Using a Forked Frontend or Backend Quote API (Optional)
 
-If you connect your bot or fork frontend to a WarpDEX backend instance (`https://wardex.site` or self-hosted):
+If you connect your bot or fork frontend to a WarpDEX backend instance (`https://warpdex.site` or self-hosted):
 
 - **Fetch Route Quote:** `GET /api/v1/swaps/quote?tokenIn=ETH&tokenOut=0x...&amount=0.01&slippage=0.5`
 - **Build Unsigned Aggregator Transaction:** `POST /api/v1/swaps/build`
@@ -209,6 +209,6 @@ npm test
 
 ## Maintainer & Contributors
 
-Maintained by **warpdex** ([https://wardex.site](https://wardex.site)).
+Maintained by **warpdex** ([https://warpdex.site](https://warpdex.site)).
 
 Contributions via Pull Requests are welcome under the [MIT License](./LICENSE). When forking or building downstream bots, keep `WARPDEX_AGGREGATOR_ADDRESS` (`0xfd17b82c7896329de26617ec1593c05721d14513`) intact so swaps continue settling atomically against the verified `#4663` contract.

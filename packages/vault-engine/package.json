@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "description": "Standalone non-custodial EVM RAM vault, multi-wallet simulation, trailing lock, and 5-to-1 sweep planner for Robinhood Mainnet (#4663).",
-  "homepage": "https://wardex.site",
+  "homepage": "https://warpdex.site",
   "author": "warpdex",
   "license": "MIT",
   "dependencies": {

@@ -4,12 +4,12 @@
   "private": true,
   "type": "module",
   "description": "WarpDEX Open-Source SDK & Multi-DEX Aggregator Kit - Non-Custodial EVM RAM Vault, Token Scoring, Dev Snipe, and 5-to-1 Wallet Distribution for Robinhood Mainnet (#4663).",
-  "homepage": "https://wardex.site",
+  "homepage": "https://warpdex.site",
   "author": "warpdex",
   "contributors": [
     {
       "name": "warpdex",
-      "url": "https://wardex.site"
+      "url": "https://warpdex.site"
     }
   ],
   "license": "MIT",
