@@ -1,0 +1,25 @@
+{
+  "name": "warpdex-agent-kit",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "WarpDEX Open-Source SDK & Multi-DEX Aggregator Kit - Non-Custodial EVM RAM Vault, Token Scoring, Dev Snipe, and 5-to-1 Wallet Distribution for Robinhood Mainnet (#4663).",
+  "homepage": "https://wardex.site",
+  "author": "warpdex",
+  "contributors": [
+    {
+      "name": "warpdex",
+      "url": "https://wardex.site"
+    }
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/warpdexproject/warpdex-agent-kit.git"
+  },
+  "scripts": {
+    "test:core": "node --test tests/onchain-core.test.js",
+    "test:vault": "node --test tests/vault-engine.test.mjs",
+    "test": "node --test tests/onchain-core.test.js tests/vault-engine.test.mjs"
+  }
+}

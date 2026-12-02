@@ -1,0 +1,14 @@
+{
+  "name": "@warpdex/agent-onchain-core",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-dependency Robinhood Mainnet (#4663) WarpdexAggregator calldata encoders, Pons/V3/V2 routing, Token Scoring, and Dev Snipe block parser.",
+  "homepage": "https://wardex.site",
+  "author": "warpdex",
+  "license": "MIT",
+  "exports": {
+    "./contracts": "./contracts.js",
+    "./scoring": "./scoring.js"
+  }
+}

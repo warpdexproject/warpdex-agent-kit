@@ -1,0 +1,110 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 620" width="1200" height="620" role="img" aria-label="WarpdexAggregator 0.20% Atomic Fee Routing Schema">
+  <defs>
+    <linearGradient id="bgGrad2" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#070b14"/>
+      <stop offset="100%" stop-color="#0d1526"/>
+    </linearGradient>
+    <marker id="arrSky" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/>
+    </marker>
+    <marker id="arrEmerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/>
+    </marker>
+    <marker id="arrGold" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24"/>
+    </marker>
+  </defs>
+
+  <rect width="1200" height="620" rx="18" fill="url(#bgGrad2)"/>
+
+  <!-- Header -->
+  <text x="48" y="48" fill="#f8fafc" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="25" font-weight="700">Atomic 0.20% Protocol Fee Schema</text>
+  <text x="48" y="74" fill="#94a3b8" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="14">How every BUY, SELL, and ERC20-to-ERC20 swap via WarpdexAggregator (0xfD17b82C...4513) splits value in one transaction</text>
+
+  <!-- LANE 1 -->
+  <rect x="48" y="100" width="1104" height="122" rx="12" fill="#0f172a" stroke="#1e293b" stroke-width="1.5"/>
+  <rect x="66" y="116" width="190" height="24" rx="6" fill="#0c4a6e"/>
+  <text x="161" y="132" text-anchor="middle" fill="#7dd3fc" font-family="JetBrains Mono, Consolas, monospace" font-size="12" font-weight="700">LANE 1: BUY (ETH -&gt; TOKEN)</text>
+  <text x="274" y="132" fill="#94a3b8" font-family="JetBrains Mono, Consolas, monospace" font-size="11.5">buyPonsWithFee() / buyV3WithFee() / executeApprovedEthSwap()</text>
+
+  <rect x="66" y="152" width="210" height="52" rx="8" fill="#172554" stroke="#38bdf8" stroke-width="1.2"/>
+  <text x="171" y="174" text-anchor="middle" fill="#f8fafc" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="13" font-weight="700">Caller sends 100% ETH</text>
+  <text x="171" y="193" text-anchor="middle" fill="#7dd3fc" font-family="JetBrains Mono, Consolas, monospace" font-size="11">msg.value = grossEth</text>
+
+  <path d="M 278 178 L 328 178" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrSky)"/>
+
+  <rect x="334" y="152" width="230" height="52" rx="8" fill="#1c1917" stroke="#f59e0b" stroke-width="1.2"/>
+  <text x="449" y="174" text-anchor="middle" fill="#fbbf24" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="13" font-weight="700">Fee Split Before Swap</text>
+  <text x="449" y="193" text-anchor="middle" fill="#fde68a" font-family="JetBrains Mono, Consolas, monospace" font-size="11">0.20% -&gt; accruedFees (ETH)</text>
+
+  <path d="M 566 178 L 616 178" stroke="#34d399" stroke-width="2" marker-end="url(#arrEmerald)"/>
+
+  <rect x="622" y="152" width="235" height="52" rx="8" fill="#052e16" stroke="#34d399" stroke-width="1.2"/>
+  <text x="739" y="174" text-anchor="middle" fill="#f8fafc" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="13" font-weight="700">99.80% ETH Routed to DEX</text>
+  <text x="739" y="193" text-anchor="middle" fill="#6ee7b7" font-family="JetBrains Mono, Consolas, monospace" font-size="11">Pons Curve / V3 / MetaRouter</text>
+
+  <path d="M 859 178 L 909 178" stroke="#34d399" stroke-width="2" marker-end="url(#arrEmerald)"/>
+
+  <rect x="915" y="152" width="218" height="52" rx="8" fill="#0f172a" stroke="#64748b" stroke-width="1.2"/>
+  <text x="1024" y="174" text-anchor="middle" fill="#f8fafc" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="13" font-weight="700">Output Tokens -&gt; Recipient</text>
+  <text x="1024" y="193" text-anchor="middle" fill="#94a3b8" font-family="JetBrains Mono, Consolas, monospace" font-size="11">100% of net tokens delivered</text>
+
+  <!-- LANE 2 -->
+  <rect x="48" y="238" width="1104" height="122" rx="12" fill="#0f172a" stroke="#1e293b" stroke-width="1.5"/>
+  <rect x="66" y="254" width="196" height="24" rx="6" fill="#064e3b"/>
+  <text x="164" y="270" text-anchor="middle" fill="#6ee7b7" font-family="JetBrains Mono, Consolas, monospace" font-size="12" font-weight="700">LANE 2: SELL (TOKEN -&gt; ETH)</text>
+  <text x="278" y="270" fill="#94a3b8" font-family="JetBrains Mono, Consolas, monospace" font-size="11.5">sellPonsWithFee() / sellV3WithFee() / executeApprovedTokenSell()</text>
+
+  <rect x="66" y="290" width="210" height="52" rx="8" fill="#0f172a" stroke="#64748b" stroke-width="1.2"/>
+  <text x="171" y="312" text-anchor="middle" fill="#f8fafc" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="13" font-weight="700">Pull 100% Approved Token</text>
+  <text x="171" y="331" text-anchor="middle" fill="#94a3b8" font-family="JetBrains Mono, Consolas, monospace" font-size="11">safeTransferFrom(user, amt)</text>
+
+  <path d="M 278 316 L 328 316" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrSky)"/>
+
+  <rect x="334" y="290" width="230" height="52" rx="8" fill="#052e16" stroke="#34d399" stroke-width="1.2"/>
+  <text x="449" y="312" text-anchor="middle" fill="#f8fafc" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="13" font-weight="700">100% Sold Into Target Pool</text>
+  <text x="449" y="331" text-anchor="middle" fill="#6ee7b7" font-family="JetBrains Mono, Consolas, monospace" font-size="11">WETH unwrapped -&gt; gross ETH</text>
+
+  <path d="M 566 316 L 616 316" stroke="#fbbf24" stroke-width="2" marker-end="url(#arrGold)"/>
+
+  <rect x="622" y="290" width="235" height="52" rx="8" fill="#1c1917" stroke="#f59e0b" stroke-width="1.2"/>
+  <text x="739" y="312" text-anchor="middle" fill="#fbbf24" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="13" font-weight="700">Fee Deducted From ETH Out</text>
+  <text x="739" y="331" text-anchor="middle" fill="#fde68a" font-family="JetBrains Mono, Consolas, monospace" font-size="11">0.20% ETH -&gt; accruedFees</text>
+
+  <path d="M 859 316 L 909 316" stroke="#34d399" stroke-width="2" marker-end="url(#arrEmerald)"/>
+
+  <rect x="915" y="290" width="218" height="52" rx="8" fill="#172554" stroke="#38bdf8" stroke-width="1.2"/>
+  <text x="1024" y="312" text-anchor="middle" fill="#f8fafc" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="13" font-weight="700">99.80% ETH -&gt; Recipient</text>
+  <text x="1024" y="331" text-anchor="middle" fill="#7dd3fc" font-family="JetBrains Mono, Consolas, monospace" font-size="11">Enforces minEthOut guard</text>
+
+  <!-- LANE 3 -->
+  <rect x="48" y="376" width="1104" height="122" rx="12" fill="#0f172a" stroke="#1e293b" stroke-width="1.5"/>
+  <rect x="66" y="392" width="222" height="24" rx="6" fill="#3b0764"/>
+  <text x="177" y="408" text-anchor="middle" fill="#e9d5ff" font-family="JetBrains Mono, Consolas, monospace" font-size="12" font-weight="700">LANE 3: ERC20 &lt;-&gt; ERC20 SWAP</text>
+  <text x="304" y="408" fill="#94a3b8" font-family="JetBrains Mono, Consolas, monospace" font-size="11.5">executeApprovedTokenSwap() — e.g. WETH &lt;-&gt; USDG or USDG &lt;-&gt; Stock</text>
+
+  <rect x="66" y="428" width="250" height="52" rx="8" fill="#1e1b4b" stroke="#818cf8" stroke-width="1.2"/>
+  <text x="191" y="450" text-anchor="middle" fill="#f8fafc" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="13" font-weight="700">Mode A: feeOnOutput = false</text>
+  <text x="191" y="469" text-anchor="middle" fill="#c7d2fe" font-family="JetBrains Mono, Consolas, monospace" font-size="11">0.20% retained in tokenIn</text>
+
+  <rect x="336" y="428" width="250" height="52" rx="8" fill="#1e1b4b" stroke="#818cf8" stroke-width="1.2"/>
+  <text x="461" y="450" text-anchor="middle" fill="#f8fafc" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="13" font-weight="700">Mode B: feeOnOutput = true</text>
+  <text x="461" y="469" text-anchor="middle" fill="#c7d2fe" font-family="JetBrains Mono, Consolas, monospace" font-size="11">0.20% retained in tokenOut</text>
+
+  <path d="M 588 454 L 638 454" stroke="#fbbf24" stroke-width="2" marker-end="url(#arrGold)"/>
+
+  <rect x="644" y="428" width="245" height="52" rx="8" fill="#1c1917" stroke="#f59e0b" stroke-width="1.2"/>
+  <text x="766" y="450" text-anchor="middle" fill="#fbbf24" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="13" font-weight="700">Token Fee Ledger Updated</text>
+  <text x="766" y="469" text-anchor="middle" fill="#fde68a" font-family="JetBrains Mono, Consolas, monospace" font-size="11">accruedTokenFees[feeToken] += fee</text>
+
+  <path d="M 891 454 L 930 454" stroke="#34d399" stroke-width="2" marker-end="url(#arrEmerald)"/>
+
+  <rect x="936" y="428" width="197" height="52" rx="8" fill="#052e16" stroke="#34d399" stroke-width="1.2"/>
+  <text x="1034" y="450" text-anchor="middle" fill="#f8fafc" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="13" font-weight="700">Net Output -&gt; User</text>
+  <text x="1034" y="469" text-anchor="middle" fill="#6ee7b7" font-family="JetBrains Mono, Consolas, monospace" font-size="11">Approve reset to 0 after call</text>
+
+  <!-- Treasury Bar -->
+  <rect x="48" y="518" width="1104" height="66" rx="12" fill="#1c1917" stroke="#f59e0b" stroke-width="1.4"/>
+  <text x="72" y="546" fill="#fbbf24" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="14" font-weight="700">TREASURY CLAIM (ONLY CONTRACT OWNER)</text>
+  <text x="72" y="568" fill="#e7e5e4" font-family="JetBrains Mono, Consolas, monospace" font-size="11.5">withdrawAllFees() / withdrawAllTokenFees(token) / withdrawAllTokenFeesBatch(tokens[]) -&gt; Transfers settled fees to treasury</text>
+</svg>

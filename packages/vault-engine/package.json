@@ -1,0 +1,16 @@
+{
+  "name": "@warpdex/agent-vault-engine",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Standalone non-custodial EVM RAM vault, multi-wallet simulation, trailing lock, and 5-to-1 sweep planner for Robinhood Mainnet (#4663).",
+  "homepage": "https://wardex.site",
+  "author": "warpdex",
+  "license": "MIT",
+  "dependencies": {
+    "viem": "^2.48.0"
+  },
+  "devDependencies": {
+    "typescript": "^6.0.2"
+  }
+}
