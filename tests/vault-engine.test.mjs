@@ -45,11 +45,14 @@ const {
   MIN_ORDER_USD,
   computeInterceptTargetPrice,
   computeL2PaperFee,
+  computeMarginCappedOrderEth,
   computeRandomWalletAllocations,
   createDefaultStrategy,
+  evaluateBuyLowOpportunity,
   evaluateEntryGate,
   evaluatePositionAction,
   planWalletDistribution,
+  scoreFeedCandidateForScan,
   settleClosedPosition,
   shouldTriggerInterceptOrder,
   simulateMultiWalletPaperBuy,
@@ -380,4 +383,74 @@ test('onchain-core buildWarpdexSnipeTx connects cleanly into vault-engine buildL
   assert.equal(params.valueHex, '0x38d7ea4c68000')
   assert.equal(params.dataHex.startsWith('0xaa276787'), true)
   assert.equal(isWhitelistedMetaRouter(params.to), true)
+})
+
+test('hybrid anti-minus stop loss, margin-capped sizing, AI_SWING No-Minus, and 89% tax/honeypot blocks work together', () => {
+  const strat = createDefaultStrategy('DEV_SELF_LAUNCH')
+  const basePos = {
+    id: 'sdk-hybrid',
+    mode: 'LIVE_REAL_MONEY',
+    walletLabel: 'Main',
+    walletAddress: '0xa7b5b1c1743625c4ad33cbb3d1b666413c6aed80',
+    symbol: 'CASHCAT',
+    tokenAddress: '0x020bfc650a365f8bb26819deaabf3e21291018b4',
+    venue: 'direct_v3',
+    curveAddress: null,
+    buyEth: 0.01,
+    entryFeeEth: 0.00005,
+    entryPriceEth: 0.0001,
+    currentPriceEth: 0.0001,
+    athPriceEth: 0.0002,
+    pnlPct: 0,
+    peakPnlPct: 0,
+    txHash: '0xabc',
+    openedAt: 1,
+  }
+
+  const smallWallet = computeMarginCappedOrderEth({
+    freeBalanceEth: 0.0053,
+    ethUsd: 1700,
+    antiMinusSlPct: 12,
+    maxMarginPct: 25,
+  })
+  assert.ok(smallWallet.orderEth >= 0.0008 && smallWallet.orderEth < smallWallet.spendableEth)
+
+  const aiSwing = createDefaultStrategy('AI_SWING')
+  assert.equal(aiSwing.antiMinusSlPct, 0)
+  assert.equal(aiSwing.targetTpPct, 35)
+  const swingPeak = evaluatePositionAction(basePos, 0.000106, aiSwing)
+  const gapDown = evaluatePositionAction(swingPeak.position, 0.000097, aiSwing)
+  assert.equal(gapDown.sellReason, null)
+  const bounceExit = evaluatePositionAction(gapDown.position, 0.000103, aiSwing)
+  assert.equal(bounceExit.sellReason, 'TRAILING_LOCK_+3.5%')
+
+  const pullbackScore = scoreFeedCandidateForScan({ change1hPct: -10, volume24hUsd: 80000, buys24h: 120, sells24h: 80 })
+  const spikeScore = scoreFeedCandidateForScan({ change1hPct: 72, volume24hUsd: 300000, buys24h: 500, sells24h: 400 })
+  assert.ok(pullbackScore > spikeScore)
+
+  const dipIntel = {
+    address: '0x020bfc650a365f8bb26819deaabf3e21291018b4',
+    hasBytecode: true,
+    token: { address: '0x020bfc650a365f8bb26819deaabf3e21291018b4', name: 'DipGem', symbol: 'DIP', decimals: 18, launchpad: 'pons', imageUrl: null, holders: 120, creator: null },
+    market: { priceEth: 0.00008, priceUsd: 0.14, mcapEth: 80, mcapUsd: 140000, volume24hUsd: 25000, change1hPct: -6, change24hPct: 15, buys24h: 80, sells24h: 45, trades24h: 125 },
+    ath: { currentPriceEth: 0.00008, currentPriceUsd: 0.14, currentMcapUsd: 140000, athPriceEth: 0.00012, athPriceUsd: 0.21, athMarketCapUsd: 210000, drawdownFromAthPct: -33.3, multiplierToAth: 1.5, nearAth: false },
+    score: { score: 86, grade: 'A', verdict: 'Strong', riskFlags: [], breakdown: { safety: 30, liquidity: 20, flow: 20, momentum: 16 }, availableRoutes: ['direct_v3'] },
+    tax: { buyTaxPct: 0, sellTaxPct: 0, paused: false, tradingClosed: false, riskLevel: 'SAFE', summary: 'Tax 0% (Clean)' },
+    routes: { metaRouter: { available: false }, ponsCurve: { available: false }, directPool: { available: true } },
+    telemetry: { blockNumber: 1, gasPriceGwei: 0.02, ethUsd: 1750 },
+  }
+  const blockedTax89 = evaluateEntryGate(
+    { ...dipIntel, tax: { buyTaxPct: 0, sellTaxPct: 89, paused: false, tradingClosed: false, sellBlocked: false, riskLevel: 'HIGH_RISK', summary: 'Hidden 89%' } },
+    strat,
+    true,
+  )
+  assert.equal(blockedTax89.allowed, false)
+
+  const honeyVerdict = evaluateBuyLowOpportunity(
+    { ...dipIntel, tax: { ...dipIntel.tax, sellBlocked: true, riskLevel: 'HIGH_RISK', summary: 'Honeypot' } },
+    strat,
+    true,
+  )
+  assert.equal(honeyVerdict.eligible, false)
+  assert.equal(honeyVerdict.zone, 'BLOCKED')
 })

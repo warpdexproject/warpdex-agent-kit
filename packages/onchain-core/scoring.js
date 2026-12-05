@@ -76,14 +76,18 @@ export function scoreTokenIntel({
 
   const isPaused = taxInfo?.paused === true
   const isClosed = taxInfo?.tradingClosed === true
-  if (hasBytecode && !isPaused && !isClosed) safety += 10
+  const isSellBlocked = taxInfo?.sellBlocked === true
+  if (hasBytecode && !isPaused && !isClosed && !isSellBlocked) safety += 10
+  else if (isSellBlocked) riskFlags.push('Honeypot risk: Sell route unavailable')
   else if (isPaused || isClosed) riskFlags.push('Trading paused or not open')
 
   const buyTax = num(taxInfo?.buyTaxPct) ?? 0
   const sellTax = num(taxInfo?.sellTaxPct) ?? 0
   const maxTax = Math.max(buyTax, sellTax)
   if (hasBytecode) {
-    if (maxTax <= 2) safety += 10
+    if (isSellBlocked || maxTax > 20) {
+      riskFlags.push(`High tax / trap risk (${buyTax}%/${sellTax}%)`)
+    } else if (maxTax <= 2) safety += 10
     else if (maxTax <= 6) safety += 7
     else if (maxTax <= 15) {
       safety += 3
@@ -155,7 +159,7 @@ export function scoreTokenIntel({
 
   const total = clamp(Math.round(safety + liquidity + flow + momentum), 0, 100)
   const grade =
-    isPaused || isClosed || maxTax > 25 || !hasBytecode
+    isPaused || isClosed || isSellBlocked || maxTax > 20 || !hasBytecode
       ? 'F'
       : total >= 80
         ? 'A'

@@ -1,6 +1,6 @@
 export type ExecutionMode = 'PAPER_REALISTIC' | 'LIVE_REAL_MONEY'
 export type RouteMode = 'auto' | 'meta_router' | 'pons_curve' | 'direct_v3'
-export type StrategyPresetId = 'DEV_SELF_LAUNCH' | 'PIGGYBACK' | 'CUSTOM'
+export type StrategyPresetId = 'DEV_SELF_LAUNCH' | 'PIGGYBACK' | 'AI_SWING' | 'CUSTOM'
 export type EntryTriggerMode = 'INSTANT' | 'INTERCEPT_PRICE'
 
 export const MAX_FLEET_WALLETS = 5
@@ -36,6 +36,55 @@ export function validateMinOrderUsd(
 }
 
 /**
+ * Size an entry safely from free balance minus gas reserve, existing open exposure,
+ * max margin allocation percentage, and SL-adjusted equity risk.
+ */
+export function computeMarginCappedOrderEth({
+  freeBalanceEth,
+  ethUsd,
+  antiMinusSlPct = 12,
+  maxMarginPct = 25,
+  maxEquityRiskPct = 3,
+  openExposureEth = 0,
+  gasReserveEth = GAS_RESERVE_ETH,
+}: {
+  freeBalanceEth: number
+  ethUsd: number | null
+  antiMinusSlPct?: number
+  maxMarginPct?: number
+  maxEquityRiskPct?: number
+  openExposureEth?: number
+  gasReserveEth?: number
+}): { orderEth: number; spendableEth: number; maxRiskEth: number } {
+  const reserve = Math.max(0.0002, Number(gasReserveEth) || GAS_RESERVE_ETH)
+  const bal = Math.max(0, Number(freeBalanceEth) || 0)
+  const exposure = Math.max(0, Number(openExposureEth) || 0)
+  const spendableEth = Math.max(0, Number((bal - reserve).toFixed(6)))
+  const netFreeAfterExposure = Math.max(0, Number((bal - reserve - exposure * 0.5).toFixed(6)))
+  const minEth = computeMinOrderEth(ethUsd)
+
+  if (spendableEth < minEth) {
+    return { orderEth: 0, spendableEth, maxRiskEth: 0 }
+  }
+
+  const boundedMarginPct = Math.max(5, Math.min(100, Number(maxMarginPct) || 25))
+  const marginCap = netFreeAfterExposure * (boundedMarginPct / 100)
+  const slPct = Math.max(0, Number(antiMinusSlPct) || 0)
+  const riskPct = Math.max(1, Math.min(25, Number(maxEquityRiskPct) || 3))
+  const slRiskCap = slPct > 0 ? bal * (riskPct / slPct) : marginCap
+
+  const boundedTarget = Math.min(spendableEth, Math.max(marginCap > 0 ? marginCap : spendableEth, 0), slRiskCap)
+  const orderEth = boundedTarget >= minEth ? Number(boundedTarget.toFixed(6)) : minEth
+  const effectiveSlFraction = slPct > 0 ? slPct / 100 : 1
+  const maxRiskEth = Number((orderEth * effectiveSlFraction).toFixed(6))
+  return {
+    orderEth: Math.min(spendableEth, orderEth),
+    spendableEth,
+    maxRiskEth,
+  }
+}
+
+/**
  * Randomly stagger buy amounts across enabled wallets based on actual available funds,
  * always keeping a gas reserve per wallet so buy + sell transactions never fail for gas.
  */
@@ -46,6 +95,9 @@ export function computeRandomWalletAllocations({
   walletBalances,
   ethUsd,
   gasReserveEth = GAS_RESERVE_ETH,
+  maxMarginPct = 25,
+  antiMinusSlPct = 12,
+  openExposureByAddr = {},
   rng = Math.random,
 }: {
   wallets: WalletSlot[]
@@ -54,6 +106,9 @@ export function computeRandomWalletAllocations({
   walletBalances: Record<string, string>
   ethUsd: number | null
   gasReserveEth?: number
+  maxMarginPct?: number
+  antiMinusSlPct?: number
+  openExposureByAddr?: Record<string, number>
   rng?: () => number
 }): {
   amountsById: Record<string, string>
@@ -62,6 +117,7 @@ export function computeRandomWalletAllocations({
 } {
   const minEth = computeMinOrderEth(ethUsd)
   const reserve = Math.max(0.0002, Number(gasReserveEth) || GAS_RESERVE_ETH)
+  const marginPct = Math.max(5, Math.min(100, Number(maxMarginPct) || 25))
   const amountsById: Record<string, string> = {}
   const skippedLabels: string[] = []
   let totalAllocatedEth = 0
@@ -79,9 +135,9 @@ export function computeRandomWalletAllocations({
 
     const weights = active.map(() => 0.45 + rng() * 0.9)
     const weightSum = weights.reduce((a, b) => a + b, 0)
-    // Scale to spend between 60% and 90% of safely spendable pool so random sizes vary naturally
-    const usageRatio = 0.6 + rng() * 0.3
-    const budget = Math.min(spendable, Math.max(minEth, spendable * usageRatio))
+    // Combine margin cap across total budget so drawdowns stay bounded relative to equity
+    const usageRatio = Math.min(marginPct / 100, 0.6 + rng() * 0.3)
+    const budget = Math.min(spendable, Math.max(minEth * active.length, spendable * usageRatio))
 
     let remaining = spendable
     active.forEach((slot, idx) => {
@@ -99,7 +155,7 @@ export function computeRandomWalletAllocations({
     return { amountsById, totalAllocatedEth, skippedLabels }
   }
 
-  // LIVE_REAL_MONEY: size each enabled signer wallet independently from its on-chain ETH balance minus gas reserve
+  // LIVE_REAL_MONEY: size each enabled signer wallet independently with margin cap + SL risk + gas reserve
   for (const slot of wallets) {
     if (!slot.enabled) continue
     const source = slot.source ?? (slot.isPrimary ? 'injected' : 'watch')
@@ -107,14 +163,23 @@ export function computeRandomWalletAllocations({
       skippedLabels.push(slot.label)
       continue
     }
-    const bal = Number(walletBalances[slot.address.toLowerCase()] ?? 0) || 0
-    const spendable = bal - reserve
-    if (spendable < minEth) {
+    const addrLower = slot.address.toLowerCase()
+    const bal = Number(walletBalances[addrLower] ?? 0) || 0
+    const openExposureEth = openExposureByAddr[addrLower] ?? 0
+    const safeCap = computeMarginCappedOrderEth({
+      freeBalanceEth: bal,
+      ethUsd,
+      antiMinusSlPct,
+      maxMarginPct: marginPct,
+      openExposureEth,
+      gasReserveEth: reserve,
+    })
+    if (safeCap.orderEth < minEth) {
       skippedLabels.push(slot.label)
       continue
     }
-    const factor = 0.35 + rng() * 0.5
-    const candidate = Math.min(spendable, Math.max(minEth, spendable * factor))
+    const factor = 0.65 + rng() * 0.35
+    const candidate = Math.min(safeCap.spendableEth, Math.max(minEth, safeCap.orderEth * factor))
     const rounded = Number(candidate.toFixed(5))
     amountsById[slot.id] = rounded.toString()
     totalAllocatedEth = Number((totalAllocatedEth + rounded).toFixed(5))
@@ -186,6 +251,10 @@ export interface AgentStrategyConfig {
   targetMcMultiplier: number
   slMode: 'TRAILING_PROFIT_ONLY' | 'FIXED_SL'
   fixedSlPct: number
+  antiMinusSlPct: number
+  feeBufferPct: number
+  maxMarginPct: number
+  buyLowOnly?: boolean
   trailingActivationPct: number
   trailingFloorDropPct: number
   holdOnVolumeGrowth: boolean
@@ -247,6 +316,7 @@ export interface TokenIntel {
     sellTaxPct: number
     paused: boolean
     tradingClosed: boolean
+    sellBlocked?: boolean
     riskLevel: 'SAFE' | 'CAUTION' | 'HIGH_RISK'
     summary: string
   }
@@ -372,6 +442,10 @@ export const STRATEGY_PRESETS: Record<Exclude<StrategyPresetId, 'CUSTOM'>, Omit<
     targetMcMultiplier: 3.0,
     slMode: 'TRAILING_PROFIT_ONLY',
     fixedSlPct: 25,
+    antiMinusSlPct: 12,
+    feeBufferPct: 1.5,
+    maxMarginPct: 25,
+    buyLowOnly: true,
     trailingActivationPct: 10,
     trailingFloorDropPct: 7,
     holdOnVolumeGrowth: true,
@@ -387,12 +461,57 @@ export const STRATEGY_PRESETS: Record<Exclude<StrategyPresetId, 'CUSTOM'>, Omit<
     targetMcMultiplier: 1.5,
     slMode: 'TRAILING_PROFIT_ONLY',
     fixedSlPct: 20,
+    antiMinusSlPct: 10,
+    feeBufferPct: 1.5,
+    maxMarginPct: 20,
+    buyLowOnly: true,
     trailingActivationPct: 10,
     trailingFloorDropPct: 7,
     holdOnVolumeGrowth: false,
     autoSellOnMigrated: false,
     slippageBps: 75,
   },
+  AI_SWING: {
+    entryMode: 'INSTANT',
+    minAiScore: 68,
+    interceptDipPct: 8,
+    customTargetPriceEth: '',
+    targetTpPct: 35,
+    targetMcMultiplier: 1.4,
+    slMode: 'TRAILING_PROFIT_ONLY',
+    fixedSlPct: 20,
+    antiMinusSlPct: 0,
+    feeBufferPct: 2.0,
+    maxMarginPct: 25,
+    buyLowOnly: true,
+    trailingActivationPct: 5,
+    trailingFloorDropPct: 2.5,
+    holdOnVolumeGrowth: false,
+    autoSellOnMigrated: true,
+    slippageBps: 100,
+  },
+}
+
+/** Rank scanner feed candidates so deep-pullback + active-flow tokens are inspected first. */
+export function scoreFeedCandidateForScan(item: {
+  change1hPct?: number | null
+  priceChange1hPct?: number | null
+  change24hPct?: number | null
+  volume24hUsd?: number | null
+  buys24h?: number | null
+  sells24h?: number | null
+}): number {
+  const chg1h = Number(item.change1hPct ?? item.priceChange1hPct ?? 0) || 0
+  const vol = Number(item.volume24hUsd ?? 0) || 0
+  const buys = Number(item.buys24h ?? 0) || 0
+  const sells = Number(item.sells24h ?? 0) || 0
+  let rank = Math.min(25, Math.log10(Math.max(100, vol)) * 4)
+  // Favor healthy pullbacks (-2% to -25%) or early curls (+1% to +18%) over vertical +50% pumps
+  if (chg1h >= -22 && chg1h <= 18) rank += 30
+  else if (chg1h > 55) rank -= 35
+  else if (chg1h < -35) rank -= 10
+  if (buys > 0 && buys >= sells) rank += 12
+  return rank
 }
 
 export function createDefaultStrategy(preset: Exclude<StrategyPresetId, 'CUSTOM'> = 'DEV_SELF_LAUNCH'): AgentStrategyConfig {
@@ -414,11 +533,11 @@ export function evaluateEntryGate(
     reasons.push('Contract has no deployed EVM bytecode on Robinhood Chain.')
     hardBlock = true
   }
-  if (intel.tax.paused || intel.tax.tradingClosed) {
-    reasons.push('Contract reports trading paused or closed.')
+  if (intel.tax.paused || intel.tax.tradingClosed || intel.tax.sellBlocked) {
+    reasons.push(intel.tax.sellBlocked ? 'Honeypot trap detected: sell route is blocked/unavailable.' : 'Contract reports trading paused or closed.')
     hardBlock = true
   }
-  if (intel.tax.riskLevel === 'HIGH_RISK') {
+  if (intel.tax.riskLevel === 'HIGH_RISK' || intel.tax.buyTaxPct > 20 || intel.tax.sellTaxPct > 20) {
     reasons.push(`High tax / trap detected (${intel.tax.summary}).`)
     hardBlock = true
   }
@@ -436,6 +555,138 @@ export function evaluateEntryGate(
     return { allowed: true, level: 'warn', reasons }
   }
   return { allowed: false, level: 'blocked', reasons }
+}
+
+export interface BuyLowVerdict {
+  eligible: boolean
+  zone: 'DEEP_DIP' | 'PULLBACK_BUY' | 'EARLY_MOMENTUM' | 'OVEREXTENDED_TOP' | 'FALLING_KNIFE' | 'BLOCKED'
+  upsideToAthPct: number | null
+  reason: string
+}
+
+/**
+ * Evaluate whether a scanned token is in an attractive Buy-Low / healthy-flow entry zone
+ * instead of chasing an extended top or illiquid trap.
+ */
+export function evaluateBuyLowOpportunity(
+  intel: TokenIntel | null,
+  strategy: AgentStrategyConfig,
+  overrideGate = false,
+): BuyLowVerdict {
+  const gate = evaluateEntryGate(intel, strategy, overrideGate)
+  if (!intel || !gate.allowed) {
+    return {
+      eligible: false,
+      zone: 'BLOCKED',
+      upsideToAthPct: null,
+      reason: gate.reasons[0] ?? 'Safety gate blocked.',
+    }
+  }
+
+  const drawdown = intel.ath.drawdownFromAthPct
+  const multAth = intel.ath.multiplierToAth
+  const upsideToAthPct = multAth !== null && multAth > 1 ? Number(((multAth - 1) * 100).toFixed(1)) : null
+  const chg1h = intel.market.change1hPct
+  const buys = intel.market.buys24h
+  const sells = intel.market.sells24h
+  const liquidityScore = intel.score.breakdown.liquidity
+  const flowScore = intel.score.breakdown.flow
+
+  if (strategy.buyLowOnly === false) {
+    return {
+      eligible: true,
+      zone: drawdown !== null && drawdown <= -10 ? 'PULLBACK_BUY' : 'EARLY_MOMENTUM',
+      upsideToAthPct,
+      reason: `Score ${intel.score.score}/100 passed AI Gate.`,
+    }
+  }
+
+  // Avoid illiquid traps except fresh Pons curves with active reserve
+  if (liquidityScore < 8 && !intel.routes.ponsCurve.available) {
+    return {
+      eligible: false,
+      zone: 'BLOCKED',
+      upsideToAthPct,
+      reason: `Liquidity score ${liquidityScore}/25 too thin (high slippage/loss risk).`,
+    }
+  }
+
+  // Do not chase extended vertical pumps right at ATH
+  if ((chg1h !== null && chg1h > 30 && (intel.ath.nearAth || (drawdown !== null && drawdown > -6))) || (chg1h !== null && chg1h > 55)) {
+    return {
+      eligible: false,
+      zone: 'OVEREXTENDED_TOP',
+      upsideToAthPct,
+      reason: `Price already pumped +${chg1h?.toFixed(1)}% near ATH peak — wait for pullback.`,
+    }
+  }
+
+  // Analyze recent candle structure for support bounce vs falling knife
+  const cs = (intel.candles ?? []).filter(c => Number.isFinite(c.priceEth) && c.priceEth > 0)
+  let candleLocalDipPct = 0
+  let candleBouncingUp = true
+  if (cs.length >= 5) {
+    const window = cs.slice(-10)
+    const cur = window[window.length - 1].priceEth
+    const prev = window[window.length - 2].priceEth
+    const localHigh = Math.max(...window.map(c => c.priceEth))
+    const localLow = Math.min(...window.slice(-6).map(c => c.priceEth))
+    candleLocalDipPct = localHigh > 0 ? ((cur - localHigh) / localHigh) * 100 : 0
+    const offLowPct = localLow > 0 ? ((cur - localLow) / localLow) * 100 : 0
+    candleBouncingUp = cur >= prev * 0.992 || offLowPct <= 4
+  }
+
+  // Avoid heavy sell-dominated bleed unless flow & candle bounce stabilize
+  if (buys !== null && sells !== null && sells > buys * 1.8 && (chg1h === null || chg1h < -12) && !candleBouncingUp) {
+    return {
+      eligible: false,
+      zone: 'FALLING_KNIFE',
+      upsideToAthPct,
+      reason: `Sell pressure dominant (${sells}S vs ${buys}B) & candles not bouncing yet — holding entry.`,
+    }
+  }
+
+  if (drawdown !== null && drawdown <= -15 && candleBouncingUp) {
+    return {
+      eligible: true,
+      zone: 'DEEP_DIP',
+      upsideToAthPct,
+      reason: `Deep dip entry (${drawdown.toFixed(1)}% below ATH${upsideToAthPct ? `, +${upsideToAthPct}% upside to ATH` : ''}) · Score ${intel.score.score}/100.`,
+    }
+  }
+
+  if ((drawdown !== null && drawdown <= -3) || candleLocalDipPct <= -2.5 || (upsideToAthPct !== null && upsideToAthPct >= 5)) {
+    if (!candleBouncingUp && chg1h !== null && chg1h < -15) {
+      return {
+        eligible: false,
+        zone: 'FALLING_KNIFE',
+        upsideToAthPct,
+        reason: `Pullback ${drawdown !== null ? `${drawdown.toFixed(1)}%` : ''} still sliding — awaiting bounce confirmation.`,
+      }
+    }
+    return {
+      eligible: true,
+      zone: 'PULLBACK_BUY',
+      upsideToAthPct,
+      reason: `Healthy pullback entry (${drawdown !== null ? `${drawdown.toFixed(1)}%` : 'discounted'} vs ATH) · Score ${intel.score.score}/100.`,
+    }
+  }
+
+  if (intel.routes.ponsCurve.available || (flowScore >= 12 && candleBouncingUp && (chg1h === null || (chg1h >= -8 && chg1h <= 22)))) {
+    return {
+      eligible: true,
+      zone: 'EARLY_MOMENTUM',
+      upsideToAthPct,
+      reason: `Healthy early momentum (Flow ${flowScore}/25, Tax 0%) · Score ${intel.score.score}/100.`,
+    }
+  }
+
+  return {
+    eligible: false,
+    zone: 'OVEREXTENDED_TOP',
+    upsideToAthPct,
+    reason: `No ATH discount yet (ATH ${drawdown !== null ? `${drawdown.toFixed(1)}%` : 'nearby'}) — scanning next token.`,
+  }
 }
 
 export function computeInterceptTargetPrice(
@@ -611,9 +862,16 @@ export function evaluatePositionAction(
     return { position: updated, sellReason: `TAKE_PROFIT_+${strategy.targetTpPct}%` }
   }
   if (strategy.slMode === 'TRAILING_PROFIT_ONLY') {
-    const lockFloor = peakPnlPct - strategy.trailingFloorDropPct
-    if (peakPnlPct >= strategy.trailingActivationPct && pnlPct <= lockFloor && pnlPct > 0) {
+    const feeSafeMinFloor = Math.max(0.5, Number(strategy.feeBufferPct ?? 1.5))
+    const lockFloor = Math.max(feeSafeMinFloor, peakPnlPct - strategy.trailingFloorDropPct)
+    const antiMinusSl = Math.max(0, Number(strategy.antiMinusSlPct ?? 0))
+    // In strict No-Minus mode (antiMinusSl === 0), never realize a losing exit on a trailing gap below feeSafeMinFloor
+    const allowTrailingLock = antiMinusSl > 0 || pnlPct >= feeSafeMinFloor
+    if (peakPnlPct >= strategy.trailingActivationPct && pnlPct <= lockFloor && allowTrailingLock) {
       return { position: updated, sellReason: `TRAILING_LOCK_+${lockFloor.toFixed(1)}%` }
+    }
+    if (antiMinusSl > 0 && peakPnlPct < strategy.trailingActivationPct && pnlPct <= -antiMinusSl) {
+      return { position: updated, sellReason: `ANTI_MINUS_SL_-${antiMinusSl}%` }
     }
   } else if (pnlPct <= -Math.abs(strategy.fixedSlPct)) {
     return { position: updated, sellReason: `STOP_LOSS_-${Math.abs(strategy.fixedSlPct)}%` }

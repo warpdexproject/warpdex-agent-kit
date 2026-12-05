@@ -108,6 +108,23 @@ test('ATH metrics and token scoring distinguish clean momentum tokens from high-
   assert.equal(trapScore.grade, 'F')
   assert.equal(trapScore.verdict, 'High Risk')
   assert.ok(trapScore.riskFlags.some(f => f.includes('High tax')))
+
+  const honeyScore = scoreTokenIntel({
+    hasBytecode: true,
+    taxInfo: { buyTaxPct: 0, sellTaxPct: 0, paused: false, tradingClosed: false, sellBlocked: true },
+    mcapUsd: 125000,
+    ponsCurve: { ethReserve: 4 },
+    metaRouterAvailable: true,
+    buys24h: 180,
+    sells24h: 70,
+    trades24h: 250,
+    holders: 310,
+    change1hPercent: 12,
+    athMetrics: ath,
+  })
+  assert.equal(honeyScore.grade, 'F')
+  assert.equal(honeyScore.verdict, 'High Risk')
+  assert.ok(honeyScore.riskFlags.some(f => f.includes('Sell route unavailable')))
 })
 
 test('extractDevLaunchesFromBlock intercepts both direct dev deploys and relayer launchpad deployments', () => {

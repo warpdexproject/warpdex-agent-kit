@@ -1,4 +1,4 @@
-import { createPublicClient, createWalletClient, defineChain, formatEther, http, isAddress } from 'viem'
+import { createPublicClient, createWalletClient, defineChain, formatEther, formatUnits, http, isAddress, parseAbi } from 'viem'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 
 export type HexString = `0x${string}`
@@ -177,13 +177,18 @@ export async function sendLocalKeyTransaction({
     throw new Error(`Insufficient ETH in ${account.address.slice(0, 8)}... for swap + L2 gas.`)
   }
 
-  return await walletClient.sendTransaction({
+  const txHash = await walletClient.sendTransaction({
     account,
     chain,
     to: to as HexString,
     value: valueWei,
     data: dataHex as HexString,
   })
+  const receipt = await publicClient.waitForTransactionReceipt({ hash: txHash, timeout: 45_000 })
+  if (receipt.status !== 'success') {
+    throw new Error(`Transaction reverted on-chain (${txHash.slice(0, 10)}...).`)
+  }
+  return txHash
 }
 
 export async function sweepLocalKeyNativeEth({
@@ -284,6 +289,146 @@ export async function sweepInjectedNativeEth({
     txHash: String(hash),
     sentEth: Number(Number(formatEther(sendWei)).toFixed(6)),
   }
+}
+
+const ERC20_SELL_ABI = parseAbi([
+  'function balanceOf(address owner) view returns (uint256)',
+  'function decimals() view returns (uint8)',
+  'function allowance(address owner, address spender) view returns (uint256)',
+  'function approve(address spender, uint256 amount) returns (bool)',
+])
+
+/** Read held ERC-20 token balance + decimals on Robinhood Mainnet for Real Money exits. */
+export async function readErc20TokenBalance({
+  tokenAddress,
+  ownerAddress,
+  rpcUrl = DEFAULT_ROBINHOOD_RPC_URL,
+}: {
+  tokenAddress: string
+  ownerAddress: string
+  rpcUrl?: string
+}): Promise<{ raw: bigint; decimals: number; formatted: string }> {
+  if (!isAddress(tokenAddress) || !isAddress(ownerAddress)) {
+    throw new Error('Invalid token or wallet address.')
+  }
+  const chain = createRobinhoodChain(rpcUrl)
+  const publicClient = createPublicClient({
+    chain,
+    transport: http(rpcUrl, { timeout: 10000, retryCount: 0 }),
+  })
+  const [raw, decimalsRaw] = await Promise.all([
+    publicClient.readContract({
+      address: tokenAddress as HexString,
+      abi: ERC20_SELL_ABI,
+      functionName: 'balanceOf',
+      args: [ownerAddress as HexString],
+    }),
+    publicClient
+      .readContract({
+        address: tokenAddress as HexString,
+        abi: ERC20_SELL_ABI,
+        functionName: 'decimals',
+      })
+      .catch(() => 18),
+  ])
+  const decimals = Number(decimalsRaw) >= 0 && Number(decimalsRaw) <= 36 ? Number(decimalsRaw) : 18
+  return {
+    raw,
+    decimals,
+    formatted: formatUnits(raw, decimals),
+  }
+}
+
+/**
+ * Approve WarpdexAggregator / target router when allowance is insufficient,
+ * wait for receipt confirmation, then broadcast the Real Money sell swap.
+ */
+export async function ensureErc20AllowanceAndSendLocalSell({
+  privateKey,
+  tokenAddress,
+  spender,
+  amountRaw,
+  sellTo,
+  sellValueHex,
+  sellDataHex,
+  rpcUrl = DEFAULT_ROBINHOOD_RPC_URL,
+}: {
+  privateKey: HexString
+  tokenAddress: string
+  spender: string
+  amountRaw: bigint
+  sellTo: string
+  sellValueHex: string
+  sellDataHex: string
+  rpcUrl?: string
+}): Promise<{ txHash: HexString; approveTxHash: HexString | null }> {
+  if (!isAddress(tokenAddress) || !isAddress(spender) || !isAddress(sellTo)) {
+    throw new Error('Invalid sell contract or spender address.')
+  }
+  if (!/^0x[0-9a-f]*$/i.test(sellDataHex)) throw new Error('Invalid sell transaction calldata.')
+  const normalizedKey = normalizePrivateKey(privateKey)
+  if (!normalizedKey) throw new Error('Invalid local signer private key.')
+
+  const account = privateKeyToAccount(normalizedKey)
+  const chain = createRobinhoodChain(rpcUrl)
+  const publicClient = createPublicClient({
+    chain,
+    transport: http(rpcUrl, { timeout: 10000, retryCount: 0 }),
+  })
+  const walletClient = createWalletClient({
+    account,
+    chain,
+    transport: http(rpcUrl, { timeout: 15000, retryCount: 0 }),
+  })
+
+  const allowance = await publicClient.readContract({
+    address: tokenAddress as HexString,
+    abi: ERC20_SELL_ABI,
+    functionName: 'allowance',
+    args: [account.address, spender as HexString],
+  })
+
+  let approveTxHash: HexString | null = null
+  if (allowance < amountRaw) {
+    if (allowance > 0n) {
+      const resetHash = await walletClient.writeContract({
+        account,
+        chain,
+        address: tokenAddress as HexString,
+        abi: ERC20_SELL_ABI,
+        functionName: 'approve',
+        args: [spender as HexString, 0n],
+      })
+      await publicClient.waitForTransactionReceipt({ hash: resetHash, timeout: 45_000 })
+    }
+    approveTxHash = await walletClient.writeContract({
+      account,
+      chain,
+      address: tokenAddress as HexString,
+      abi: ERC20_SELL_ABI,
+      functionName: 'approve',
+      args: [spender as HexString, amountRaw],
+    })
+    const appReceipt = await publicClient.waitForTransactionReceipt({ hash: approveTxHash, timeout: 45_000 })
+    if (appReceipt.status !== 'success') {
+      throw new Error('ERC-20 approval reverted on-chain.')
+    }
+  }
+
+  const valueWei = /^0x[0-9a-f]+$/i.test(sellValueHex) ? BigInt(sellValueHex) : BigInt(sellValueHex || '0')
+  const txHash = await walletClient.sendTransaction({
+    account,
+    chain,
+    to: sellTo as HexString,
+    value: valueWei,
+    data: sellDataHex as HexString,
+  })
+  const sellReceipt = await publicClient.waitForTransactionReceipt({ hash: txHash, timeout: 45_000 })
+  if (sellReceipt.status !== 'success') {
+    throw new Error(`Sell transaction reverted (${txHash.slice(0, 10)}...).`)
+  }
+
+  return { txHash, approveTxHash }
 }
 
 /**

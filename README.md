@@ -187,6 +187,7 @@ The returned `{ to, data, value }` transaction payload targets **`0xfD17b82C7896
 - **No Unbounded Approvals Inside Contract:** `WarpdexAggregator` resets ERC20 router allowances back to `0` after swaps complete.
 - **Strict Reentrancy & Deadline Protection:** All swap entrypoints use `nonReentrant` and revert if `block.timestamp > deadline`.
 - **Router Whitelist:** `isWhitelistedMetaRouter()` verifies target aggregator/router addresses prior to signing.
+- **3-Layer Rug, Honeypot & High-Tax Guard:** `scoreTokenIntel()` flags `sellBlocked` honeypots and `>20%` tax traps as `Grade F / High Risk`, paired with `computeMarginCappedOrderEth()` margin-capped sizing, hybrid anti-minus stop-loss protection, and `ensureErc20AllowanceAndSendLocalSell()` exact-amount ERC20 approvals.
 
 See [SECURITY.md](./SECURITY.md) for responsible disclosure policy.
 
