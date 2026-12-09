@@ -535,7 +535,7 @@ export function evaluateEntryGate(
   overrideGate = false,
 ): { allowed: boolean; level: 'safe' | 'warn' | 'blocked'; reasons: string[] } {
   if (!intel) {
-    return { allowed: false, level: 'blocked', reasons: ['Scan a token contract first to unlock AI safety & score validation.'] }
+    return { allowed: false, level: 'blocked', reasons: ['Scan a token contract first to unlock safety & score validation.'] }
   }
   const reasons: string[] = []
   let hardBlock = false
@@ -567,7 +567,7 @@ export function evaluateEntryGate(
     reasons.push('Tax verification incomplete (RPC slow) — wait for clean tax audit.')
   }
   if (strategy.minAiScore > 0 && intel.score.score < strategy.minAiScore) {
-    reasons.push(`AI Score ${intel.score.score}/100 is below your Min Score Gate (${strategy.minAiScore}).`)
+    reasons.push(`Quant Score ${intel.score.score}/100 is below your Min Score Gate (${strategy.minAiScore}).`)
   }
   if (intel.score.availableRoutes.length === 0) {
     reasons.push('No active liquidity route detected yet (Meta Router, Pons Curve, or Direct V3).')
@@ -624,7 +624,7 @@ export function evaluateBuyLowOpportunity(
       eligible: true,
       zone: drawdown !== null && drawdown <= -10 ? 'PULLBACK_BUY' : 'EARLY_MOMENTUM',
       upsideToAthPct,
-      reason: `Score ${intel.score.score}/100 passed AI Gate.`,
+      reason: `Score ${intel.score.score}/100 passed Safety Gate.`,
     }
   }
 
@@ -1121,4 +1121,683 @@ export function pickShooterWalletsForShot(
     shuffled[j] = tmp
   }
   return shuffled.slice(0, targetCount)
+}
+
+export interface SmartWalletTokenBrief {
+  address: string
+  symbol: string
+  launchpad: string | null
+  imageUrl: string | null
+  name?: string
+  mcapUsd?: number | null
+  volumeUsd?: number | null
+  graduated?: boolean
+  isTrap?: boolean
+}
+
+export interface HistoricalSeriesPoint {
+  label: string
+  symbol: string
+  venue: string
+  side?: 'buy' | 'sell'
+  valueEth?: number
+  cumValueEth?: number
+  cumValueUsd: number
+  mcapUsd?: number
+  volumeUsd?: number
+  graduated?: boolean
+  isTrap?: boolean
+}
+
+export interface SmartCopyTraderProfile {
+  address: string
+  role: 'COPY_TRADER'
+  walletKind?: 'EOA' | 'CONTRACT'
+  copyScore: number
+  copyGrade: string
+  winRatePct: number | null
+  roiPct?: number | null
+  realizedUsd: number | null
+  unrealizedUsd: number | null
+  pnlUsd: number | null
+  worthUsd: number | null
+  worthEth: number | null
+  volumeUsd: number | null
+  tradeCount: number
+  buys: number
+  sells: number
+  ponsTradesCount: number
+  ponsHoldingsCount: number
+  venues?: string[]
+  isContract: boolean
+  lastActive: string | null
+  badges: string[]
+  riskFlags: string[]
+  topTokens: SmartWalletTokenBrief[]
+  historicalSeries?: HistoricalSeriesPoint[]
+}
+
+export interface SmartPonsDevProfile {
+  address: string
+  role: 'DEV'
+  walletKind?: 'EOA' | 'CONTRACT'
+  isContract?: boolean
+  devScore: number
+  devGrade: string
+  verdict: string
+  launchCount: number
+  healthyCount: number
+  graduatedCount: number
+  trapCount: number
+  venues?: string[]
+  bestMcapUsd: number | null
+  totalVolumeUsd: number | null
+  badges: string[]
+  riskFlags: string[]
+  tokens: SmartWalletTokenBrief[]
+  historicalSeries?: HistoricalSeriesPoint[]
+}
+
+export type SmartWalletSnapshot = Partial<Omit<SmartCopyTraderProfile, 'role'>> &
+  Partial<Omit<SmartPonsDevProfile, 'role'>> & {
+    role?: 'DEV' | 'COPY_TRADER' | 'BOTH'
+  }
+
+export interface SavedSmartWallet {
+  id: string
+  ownerAddress: string
+  walletAddress: string
+  role: 'DEV' | 'COPY_TRADER' | 'BOTH'
+  walletKind: 'EOA' | 'CONTRACT'
+  label: string
+  score: number
+  grade: string
+  venues: string[]
+  snapshot: SmartWalletSnapshot
+  lastScannedAt: string
+  updatedAt: string
+}
+
+export interface WatchedCopyTrader {
+  address: string
+  label: string
+  addedAt: number
+  paused?: boolean
+}
+
+export interface CopyTradeSignal {
+  id: string
+  traderAddress: string
+  tokenAddress: string
+  symbol?: string
+  side: 'buy' | 'sell'
+  venue: string
+  txHash: string
+  blockNumber: number
+  ethAmountApprox: number | null
+  source: 'COPY_TRADER_SIGNAL'
+  status?: 'DETECTED' | 'PAPER_FILLED' | 'EXECUTED_AGGREGATOR' | 'SOLD_AGGREGATOR' | 'VETOED' | 'SKIPPED'
+  note?: string
+  execTxHash?: string | null
+  time?: string
+}
+
+export interface CopyTradeConfig {
+  mirrorBuys: boolean
+  mirrorSells: boolean
+  enforceAiSafetyGate: boolean
+}
+
+/** Decide whether a detected Copy-Trader swap signal should buy, exit, or be vetoed by rule-based safety gates. */
+export function evaluateCopyTradeSignal({
+  signal,
+  config,
+  intel,
+  hasOpenPositionForToken = false,
+  openPositionsInMode = 0,
+  overrideGate = false,
+  strategy,
+}: {
+  signal: Pick<CopyTradeSignal, 'side' | 'tokenAddress'>
+  config: CopyTradeConfig
+  intel: TokenIntel | null
+  hasOpenPositionForToken?: boolean
+  openPositionsInMode?: number
+  overrideGate?: boolean
+  strategy: AgentStrategyConfig
+}): { action: 'BUY' | 'SELL' | 'VETOED' | 'SKIP'; reason: string } {
+  if (signal.side === 'sell') {
+    if (!config.mirrorSells) {
+      return { action: 'SKIP', reason: 'Mirror Sells is turned OFF (holding to Strategy TP/SL).' }
+    }
+    if (!hasOpenPositionForToken) {
+      return { action: 'SKIP', reason: 'No matching open position in active mode to mirror exit.' }
+    }
+    return { action: 'SELL', reason: 'Copied wallet exited — mirroring sell through WarpdexAggregator.' }
+  }
+
+  if (!config.mirrorBuys) {
+    return { action: 'SKIP', reason: 'Mirror Buys is turned OFF.' }
+  }
+  if (hasOpenPositionForToken) {
+    return { action: 'SKIP', reason: 'Position already open for this token.' }
+  }
+  if (openPositionsInMode >= 3) {
+    return { action: 'SKIP', reason: 'Max 3 active positions in current mode reached.' }
+  }
+  if (!config.enforceAiSafetyGate) {
+    return { action: 'BUY', reason: 'Safety Gate bypassed — routing Copy Buy through WarpdexAggregator.' }
+  }
+  const gate = evaluateEntryGate(intel, strategy, overrideGate)
+  if (!gate.allowed) {
+    return { action: 'VETOED', reason: gate.reasons[0] ?? 'Blocked by Tax & Honeypot Safety Gate.' }
+  }
+  return {
+    action: 'BUY',
+    reason: `Passed Safety Gate (${intel?.score.score ?? 0}/100 · ${intel?.tax.summary ?? 'Tax Clean'}) — routing via WarpdexAggregator.`,
+  }
+}
+
+export type AmateurRiskProfileId = 'SAFE' | 'BALANCED' | 'GROWTH'
+export type TerminalExperienceMode = 'simple' | 'advanced'
+
+export const AMATEUR_CAPITAL_PRESETS = [0.1, 0.5, 1, 2] as const
+export const MIN_PAPER_PRACTICE_TRADES = 2
+
+export interface AmateurRiskProfileSpec {
+  id: AmateurRiskProfileId
+  label: string
+  badge: string
+  subtitle: string
+  maxConcurrentPositions: number
+  dailyDrawdownStopPct: number
+  strategy: AgentStrategyConfig
+}
+
+export const AMATEUR_RISK_PROFILES: Record<AmateurRiskProfileId, AmateurRiskProfileSpec> = {
+  SAFE: {
+    id: 'SAFE',
+    label: 'Safe Guard',
+    badge: 'Low Risk',
+    subtitle: 'Strict tax/rug veto, small per-trade size, no-minus floor lock, max 2 open slots.',
+    maxConcurrentPositions: 2,
+    dailyDrawdownStopPct: 10,
+    strategy: {
+      preset: 'CUSTOM',
+      entryMode: 'INSTANT',
+      minAiScore: 76,
+      interceptDipPct: 10,
+      customTargetPriceEth: '',
+      targetTpPct: 25,
+      targetMcMultiplier: 1.3,
+      slMode: 'TRAILING_PROFIT_ONLY',
+      fixedSlPct: 10,
+      antiMinusSlPct: 0,
+      feeBufferPct: 1.5,
+      maxMarginPct: 15,
+      buyLowOnly: true,
+      trailingActivationPct: 5,
+      trailingFloorDropPct: 2.5,
+      holdOnVolumeGrowth: false,
+      autoSellOnMigrated: true,
+      slippageBps: 75,
+    },
+  },
+  BALANCED: {
+    id: 'BALANCED',
+    label: 'Balanced Autopilot',
+    badge: 'Recommended',
+    subtitle: 'Automated scan + trailing profit lock (+10%/-7%), up to 3 diversified slots.',
+    maxConcurrentPositions: 3,
+    dailyDrawdownStopPct: 15,
+    strategy: {
+      preset: 'PIGGYBACK',
+      ...STRATEGY_PRESETS.PIGGYBACK,
+      autoSellOnMigrated: true,
+      maxMarginPct: 20,
+    },
+  },
+  GROWTH: {
+    id: 'GROWTH',
+    label: 'Momentum Growth',
+    badge: 'Higher Upside',
+    subtitle: 'Captures faster moves (+120% TP target), dynamic sizing, up to 4 concurrent slots.',
+    maxConcurrentPositions: 4,
+    dailyDrawdownStopPct: 22,
+    strategy: {
+      preset: 'DEV_SELF_LAUNCH',
+      ...STRATEGY_PRESETS.DEV_SELF_LAUNCH,
+      targetTpPct: 120,
+      antiMinusSlPct: 12,
+      maxMarginPct: 25,
+      slippageBps: 100,
+    },
+  },
+}
+
+/** Return an isolated strategy config for the selected Amateur risk profile. */
+export function applyAmateurProfileToStrategy(profileId: AmateurRiskProfileId): AgentStrategyConfig {
+  const spec = AMATEUR_RISK_PROFILES[profileId] ?? AMATEUR_RISK_PROFILES.BALANCED
+  return { ...spec.strategy }
+}
+
+/** Evaluate whether Amateur Autopilot is ready to start in Paper or Real Money mode. */
+export function evaluateAmateurRealReadiness({
+  execMode,
+  paperLocked,
+  paperPracticeCount,
+  acknowledgedPaperNotice,
+  walletConnected,
+  unlockedSignerCount,
+  capitalEth,
+  ethUsd,
+  openPositionsCount,
+  profileId = 'BALANCED',
+  sessionPnlPct = 0,
+}: {
+  execMode: ExecutionMode
+  paperLocked: boolean
+  paperPracticeCount: number
+  acknowledgedPaperNotice: boolean
+  walletConnected: boolean
+  unlockedSignerCount: number
+  capitalEth: number
+  ethUsd: number | null
+  openPositionsCount: number
+  profileId?: AmateurRiskProfileId
+  sessionPnlPct?: number
+}): {
+  paperVerified: boolean
+  paperGatePassed: boolean
+  drawdownTripped: boolean
+  slotsFull: boolean
+  liveSignerReady: boolean
+  hasEnoughCapital: boolean
+  maxConcurrentPositions: number
+  dailyDrawdownStopPct: number
+  canStart: boolean
+  nextActionHint: string
+} {
+  const profile = AMATEUR_RISK_PROFILES[profileId] ?? AMATEUR_RISK_PROFILES.BALANCED
+  const paperVerified = paperPracticeCount >= MIN_PAPER_PRACTICE_TRADES
+  const paperGatePassed = paperVerified || acknowledgedPaperNotice
+  const drawdownTripped = Number.isFinite(sessionPnlPct) && sessionPnlPct <= -Math.abs(profile.dailyDrawdownStopPct)
+  const slotsFull = openPositionsCount >= profile.maxConcurrentPositions
+  const liveSignerReady = unlockedSignerCount > 0
+  const minEthRequired = Number((computeMinOrderEth(ethUsd) + GAS_RESERVE_ETH).toFixed(6))
+  const hasEnoughCapital = Number(capitalEth) >= minEthRequired
+
+  if (drawdownTripped) {
+    return {
+      paperVerified,
+      paperGatePassed,
+      drawdownTripped,
+      slotsFull,
+      liveSignerReady,
+      hasEnoughCapital,
+      maxConcurrentPositions: profile.maxConcurrentPositions,
+      dailyDrawdownStopPct: profile.dailyDrawdownStopPct,
+      canStart: false,
+      nextActionHint: `Daily circuit breaker triggered (-${profile.dailyDrawdownStopPct}% drawdown guard). Review results in Paper before resuming.`,
+    }
+  }
+
+  if (execMode === 'PAPER_REALISTIC') {
+    if (paperLocked) {
+      return {
+        paperVerified,
+        paperGatePassed,
+        drawdownTripped,
+        slotsFull,
+        liveSignerReady,
+        hasEnoughCapital,
+        maxConcurrentPositions: profile.maxConcurrentPositions,
+        dailyDrawdownStopPct: profile.dailyDrawdownStopPct,
+        canStart: false,
+        nextActionHint: 'Connect wallet & set your @username profile to unlock Paper Simulation.',
+      }
+    }
+    if (!hasEnoughCapital) {
+      return {
+        paperVerified,
+        paperGatePassed,
+        drawdownTripped,
+        slotsFull,
+        liveSignerReady,
+        hasEnoughCapital,
+        maxConcurrentPositions: profile.maxConcurrentPositions,
+        dailyDrawdownStopPct: profile.dailyDrawdownStopPct,
+        canStart: false,
+        nextActionHint: `Set at least ${minEthRequired} ETH Paper capital (e.g. 0.5 ETH or 1 ETH).`,
+      }
+    }
+    return {
+      paperVerified,
+      paperGatePassed,
+      drawdownTripped,
+      slotsFull,
+      liveSignerReady,
+      hasEnoughCapital,
+      maxConcurrentPositions: profile.maxConcurrentPositions,
+      dailyDrawdownStopPct: profile.dailyDrawdownStopPct,
+      canStart: true,
+      nextActionHint: `Ready — ${profile.label} will trade up to ${profile.maxConcurrentPositions} slots automatically with zero real ETH spent.`,
+    }
+  }
+
+  // LIVE_REAL_MONEY checks
+  if (!paperGatePassed) {
+    return {
+      paperVerified,
+      paperGatePassed,
+      drawdownTripped,
+      slotsFull,
+      liveSignerReady,
+      hasEnoughCapital,
+      maxConcurrentPositions: profile.maxConcurrentPositions,
+      dailyDrawdownStopPct: profile.dailyDrawdownStopPct,
+      canStart: false,
+      nextActionHint: `Complete at least ${MIN_PAPER_PRACTICE_TRADES} Paper Simulation trades (or confirm risk acknowledgement) before Live Autopilot.`,
+    }
+  }
+  if (!walletConnected && !liveSignerReady) {
+    return {
+      paperVerified,
+      paperGatePassed,
+      drawdownTripped,
+      slotsFull,
+      liveSignerReady,
+      hasEnoughCapital,
+      maxConcurrentPositions: profile.maxConcurrentPositions,
+      dailyDrawdownStopPct: profile.dailyDrawdownStopPct,
+      canStart: false,
+      nextActionHint: 'Connect your EVM wallet or unlock a Session Bot Wallet first.',
+    }
+  }
+  if (!hasEnoughCapital) {
+    return {
+      paperVerified,
+      paperGatePassed,
+      drawdownTripped,
+      slotsFull,
+      liveSignerReady,
+      hasEnoughCapital,
+      maxConcurrentPositions: profile.maxConcurrentPositions,
+      dailyDrawdownStopPct: profile.dailyDrawdownStopPct,
+      canStart: false,
+      nextActionHint: `Fund at least ${minEthRequired} ETH in your active wallet / Session Bot Wallet before starting.`,
+    }
+  }
+  return {
+    paperVerified,
+    paperGatePassed,
+    drawdownTripped,
+    slotsFull,
+    liveSignerReady,
+    hasEnoughCapital,
+    maxConcurrentPositions: profile.maxConcurrentPositions,
+    dailyDrawdownStopPct: profile.dailyDrawdownStopPct,
+    canStart: true,
+    nextActionHint: liveSignerReady
+      ? `Full-Auto Session Signer ready — ${profile.label} executes hands-free with strict anti-rug veto.`
+      : 'Wallet connected — create or unlock a Session Bot Wallet for hands-free autopilot without pop-ups.',
+  }
+}
+
+export interface BalanceHistoryPoint {
+  label: string
+  equityEth: number
+  deltaEth: number
+  timestamp: number
+}
+
+export interface BalanceHistorySummary {
+  startEth: number
+  peakEth: number
+  lowEth: number
+  currentEth: number
+  netChangeEth: number
+  netChangePct: number
+  points: BalanceHistoryPoint[]
+}
+
+/** Reconstruct chronological balance history from starting capital, closed trades, and live mark equity. */
+export function buildAmateurBalanceHistorySeries({
+  startCapitalEth,
+  closedTrades,
+  currentEquityEth,
+  execMode,
+}: {
+  startCapitalEth: number
+  closedTrades: ClosedTrade[]
+  currentEquityEth: number
+  execMode: ExecutionMode
+}): BalanceHistorySummary {
+  const safeCurrent = Number(Math.max(0, Number.isFinite(currentEquityEth) ? currentEquityEth : 0).toFixed(6))
+  const modeTrades = closedTrades
+    .filter(t => t.mode === execMode)
+    .slice()
+    .sort((a, b) => a.closedAt - b.closedAt)
+  const realizedTotal = modeTrades.reduce((s, t) => s + (Number(t.netPnlEth) || 0), 0)
+  const inferredStart =
+    startCapitalEth > 0
+      ? startCapitalEth
+      : Math.max(0, safeCurrent - realizedTotal)
+  const startEth = Number(Math.max(0, Number.isFinite(inferredStart) ? inferredStart : 0).toFixed(6))
+
+  const points: BalanceHistoryPoint[] = [
+    {
+      label: 'Start',
+      equityEth: startEth,
+      deltaEth: 0,
+      timestamp: modeTrades[0]?.closedAt ? modeTrades[0].closedAt - 1000 : Date.now() - 60_000,
+    },
+  ]
+
+  let running = startEth
+  for (const t of modeTrades.slice(-30)) {
+    const delta = Number(t.netPnlEth) || 0
+    running = Number(Math.max(0, running + delta).toFixed(6))
+    points.push({
+      label: `$${t.symbol}`,
+      equityEth: running,
+      deltaEth: Number(delta.toFixed(6)),
+      timestamp: t.closedAt,
+    })
+  }
+
+  points.push({
+    label: 'Live',
+    equityEth: safeCurrent,
+    deltaEth: Number((safeCurrent - running).toFixed(6)),
+    timestamp: Date.now(),
+  })
+
+  let peakEth = startEth
+  let lowEth = startEth
+  for (const pt of points) {
+    if (pt.equityEth > peakEth) peakEth = pt.equityEth
+    if (pt.equityEth < lowEth) lowEth = pt.equityEth
+  }
+  const netChangeEth = Number((safeCurrent - startEth).toFixed(6))
+  const netChangePct = startEth > 0 ? Number(((netChangeEth / startEth) * 100).toFixed(2)) : 0
+
+  return {
+    startEth,
+    peakEth: Number(peakEth.toFixed(6)),
+    lowEth: Number(lowEth.toFixed(6)),
+    currentEth: safeCurrent,
+    netChangeEth,
+    netChangePct,
+    points,
+  }
+}
+
+export type FleetWalletSecurityState =
+  | 'READY_AUTO'
+  | 'READY_METAMASK'
+  | 'PAPER_ARMED'
+  | 'LOCKED_PK'
+  | 'LOW_GAS'
+  | 'DISABLED'
+
+export interface FleetWalletSecurityRow {
+  id: string
+  label: string
+  address: string
+  enabled: boolean
+  isPrimary: boolean
+  status: FleetWalletSecurityState
+  rawBalEth: number
+  spendableEth: number
+}
+
+/** Audit every configured wallet slot against mode permissions, unlocked signers, and gas reserves. */
+export function inspectFleetSecurityStatus({
+  wallets,
+  execMode,
+  walletConnected,
+  walletBalances,
+  unlockedAddresses,
+  ethUsd,
+  paperBalanceEth = 0,
+}: {
+  wallets: WalletSlot[]
+  execMode: ExecutionMode
+  walletConnected: boolean
+  walletBalances: Record<string, string>
+  unlockedAddresses: string[]
+  ethUsd: number | null
+  paperBalanceEth?: number
+}): {
+  enabledCount: number
+  armedSignerCount: number
+  lockedBotCount: number
+  lowGasCount: number
+  totalSpendableEth: number
+  rows: FleetWalletSecurityRow[]
+} {
+  const unlockedSet = new Set(unlockedAddresses.map(a => a.toLowerCase()))
+  const minEthRequired = Number((computeMinOrderEth(ethUsd) + GAS_RESERVE_ETH).toFixed(6))
+  let enabledCount = 0
+  let armedSignerCount = 0
+  let lockedBotCount = 0
+  let lowGasCount = 0
+  let totalSpendableEth = 0
+
+  const rows: FleetWalletSecurityRow[] = wallets.slice(0, MAX_FLEET_WALLETS).map(slot => {
+    const addrLower = slot.address.toLowerCase()
+    const rawBalEth = Number(walletBalances[addrLower] ?? 0) || 0
+    const spendableEth =
+      execMode === 'PAPER_REALISTIC'
+        ? Math.max(0, Number((Number(slot.amountEth) || 0).toFixed(6)))
+        : Math.max(0, Number((rawBalEth - GAS_RESERVE_ETH).toFixed(6)))
+
+    if (!slot.enabled) {
+      return {
+        id: slot.id,
+        label: slot.label,
+        address: slot.address,
+        enabled: false,
+        isPrimary: Boolean(slot.isPrimary),
+        status: 'DISABLED',
+        rawBalEth,
+        spendableEth: 0,
+      }
+    }
+
+    enabledCount += 1
+    if (execMode === 'PAPER_REALISTIC') {
+      armedSignerCount += 1
+      totalSpendableEth = Number(Math.max(totalSpendableEth, Math.max(0, paperBalanceEth - GAS_RESERVE_ETH)).toFixed(6))
+      return {
+        id: slot.id,
+        label: slot.label,
+        address: slot.address,
+        enabled: true,
+        isPrimary: Boolean(slot.isPrimary),
+        status: 'PAPER_ARMED',
+        rawBalEth: paperBalanceEth,
+        spendableEth,
+      }
+    }
+
+    const hasLocalPk = unlockedSet.has(addrLower)
+    if (!slot.isPrimary && !hasLocalPk) {
+      lockedBotCount += 1
+      return {
+        id: slot.id,
+        label: slot.label,
+        address: slot.address,
+        enabled: true,
+        isPrimary: false,
+        status: 'LOCKED_PK',
+        rawBalEth,
+        spendableEth: 0,
+      }
+    }
+
+    if (slot.isPrimary && !walletConnected && !hasLocalPk) {
+      lockedBotCount += 1
+      return {
+        id: slot.id,
+        label: slot.label,
+        address: slot.address,
+        enabled: true,
+        isPrimary: true,
+        status: 'LOCKED_PK',
+        rawBalEth,
+        spendableEth: 0,
+      }
+    }
+
+    if (rawBalEth < minEthRequired) {
+      lowGasCount += 1
+      return {
+        id: slot.id,
+        label: slot.label,
+        address: slot.address,
+        enabled: true,
+        isPrimary: Boolean(slot.isPrimary),
+        status: 'LOW_GAS',
+        rawBalEth,
+        spendableEth,
+      }
+    }
+
+    totalSpendableEth = Number((totalSpendableEth + spendableEth).toFixed(6))
+    if (hasLocalPk) {
+      armedSignerCount += 1
+      return {
+        id: slot.id,
+        label: slot.label,
+        address: slot.address,
+        enabled: true,
+        isPrimary: Boolean(slot.isPrimary),
+        status: 'READY_AUTO',
+        rawBalEth,
+        spendableEth,
+      }
+    }
+
+    return {
+      id: slot.id,
+      label: slot.label,
+      address: slot.address,
+      enabled: true,
+      isPrimary: true,
+      status: 'READY_METAMASK',
+      rawBalEth,
+      spendableEth,
+    }
+  })
+
+  return {
+    enabledCount,
+    armedSignerCount,
+    lockedBotCount,
+    lowGasCount,
+    totalSpendableEth,
+    rows,
+  }
 }

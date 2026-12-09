@@ -18,6 +18,8 @@ import {
   buildWarpdexSnipeTx,
 } from '../packages/onchain-core/contracts.js'
 import {
+  analyzePonsDevProfile,
+  analyzeTraderProfileForCopy,
   computeAthMetrics,
   computePaperExecutionFee,
   extractDevLaunchesFromBlock,
@@ -362,4 +364,40 @@ test('WarpdexAggregator zero-dep encoders and builder route forks through verifi
   assert.equal(universalSellTx.to, WARPDEX_AGGREGATOR_ADDRESS)
   assert.equal(universalSellTx.value, 0n)
   assert.equal(universalSellTx.data, tokSell)
+})
+
+test('Pons Dev & Copy-Trader analyzers distinguish EOA vs Contract and rank healthy builders', () => {
+  const wallet = '0x73542226335d3d1217fa9c6e724be6a094136009'
+  const trader = analyzeTraderProfileForCopy({
+    address: wallet,
+    isContract: false,
+    portfolio: {
+      address: wallet,
+      worthUsd: 25000,
+      worthEth: 16,
+      realizedUsd: 3200,
+      pnlUsd: 3400,
+      volumeUsd: 40000,
+      tradeCount: 18,
+      holdings: [{ address: '0x1111111111111111111111111111111111111111', symbol: 'PONSX', launchpad: 'pons', valueUsd: 5000, pnlUsd: 900 }],
+      trades: [
+        { side: 'buy', tx: '0x1', address: '0x1111111111111111111111111111111111111111', symbol: 'PONSX', baseEth: 0.5, at: '2026-12-09T00:00:00Z' },
+        { side: 'sell', tx: '0x2', address: '0x1111111111111111111111111111111111111111', symbol: 'PONSX', baseEth: 0.8, at: '2026-12-09T01:00:00Z' },
+      ],
+    },
+  })
+  assert.equal(trader.walletKind, 'EOA')
+  assert.equal(trader.isContract, false)
+  assert.ok(trader.copyScore >= 50)
+  assert.ok(Array.isArray(trader.historicalSeries) && trader.historicalSeries.length >= 2)
+
+  const dev = analyzePonsDevProfile({
+    devAddress: wallet,
+    isContract: true,
+    launchedTokens: [
+      { id: '0x2222222222222222222222222222222222222222', symbol: 'GOOD', launchpad: 'pons', volumeUsd: 18000, mcapUsd: 95000, buys: 40, sells: 22, graduated: true },
+    ],
+  })
+  assert.equal(dev.walletKind, 'CONTRACT')
+  assert.ok(dev.devScore >= 50)
 })

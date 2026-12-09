@@ -43,14 +43,20 @@ const {
   GAS_RESERVE_ETH,
   MAX_FLEET_WALLETS,
   MIN_ORDER_USD,
+  MIN_PAPER_PRACTICE_TRADES,
+  AMATEUR_RISK_PROFILES,
+  applyAmateurProfileToStrategy,
+  buildAmateurBalanceHistorySeries,
   computeInterceptTargetPrice,
   computeL2PaperFee,
   computeMarginCappedOrderEth,
   computeRandomWalletAllocations,
   createDefaultStrategy,
+  evaluateAmateurRealReadiness,
   evaluateBuyLowOpportunity,
   evaluateEntryGate,
   evaluatePositionAction,
+  inspectFleetSecurityStatus,
   pickShooterWalletsForShot,
   planWalletDistribution,
   scoreFeedCandidateForScan,
@@ -195,7 +201,7 @@ test('migration auto-sell and L2 fee calculation match Robinhood Orbit fee struc
   assert.equal(sellReason, 'AUTO_SELL_MIGRATED')
 })
 
-test('AI score gate blocks low-score or high-risk tokens and price intercept triggers on target dip', () => {
+test('Quant score gate blocks low-score or high-risk tokens and price intercept triggers on target dip', () => {
   const strat = createDefaultStrategy('DEV_SELF_LAUNCH')
   strat.minAiScore = 70
   strat.entryMode = 'INTERCEPT_PRICE'
@@ -492,4 +498,61 @@ test('hybrid anti-minus stop loss, margin-capped sizing, AI_SWING No-Minus, and 
   assert.equal(pickShooterWalletsForShot(shooterPool, { mode: 'FIXED', fixedCount: 3 }).length, 3)
   const rndShooters = pickShooterWalletsForShot(shooterPool, { mode: 'RANDOM', minCount: 2, maxCount: 4 }, () => 0.5)
   assert.ok(rndShooters.length >= 2 && rndShooters.length <= 4)
+
+  // Amateur Autopilot readiness, drawdown circuit breaker, balance history & fleet security audit
+  const safeStrat = applyAmateurProfileToStrategy('SAFE')
+  assert.ok(safeStrat.minAiScore > AMATEUR_RISK_PROFILES.GROWTH.strategy.minAiScore)
+  const blockedLive = evaluateAmateurRealReadiness({
+    execMode: 'LIVE_REAL_MONEY',
+    paperLocked: false,
+    paperPracticeCount: 0,
+    acknowledgedPaperNotice: false,
+    walletConnected: true,
+    unlockedSignerCount: 1,
+    capitalEth: 1,
+    ethUsd: 1500,
+    openPositionsCount: 0,
+    profileId: 'BALANCED',
+  })
+  assert.equal(blockedLive.canStart, false)
+
+  const unlockedLive = evaluateAmateurRealReadiness({
+    execMode: 'LIVE_REAL_MONEY',
+    paperLocked: false,
+    paperPracticeCount: MIN_PAPER_PRACTICE_TRADES,
+    acknowledgedPaperNotice: false,
+    walletConnected: true,
+    unlockedSignerCount: 1,
+    capitalEth: 0.5,
+    ethUsd: 1500,
+    openPositionsCount: 1,
+    profileId: 'BALANCED',
+    sessionPnlPct: -4,
+  })
+  assert.equal(unlockedLive.canStart, true)
+
+  const hist = buildAmateurBalanceHistorySeries({
+    startCapitalEth: 1.0,
+    execMode: 'PAPER_REALISTIC',
+    currentEquityEth: 1.12,
+    closedTrades: [
+      { id: 'c1', mode: 'PAPER_REALISTIC', walletLabel: 'W1', symbol: 'ALPHA', tokenAddress: '0x1', venue: 'pons_curve', buyEth: 0.1, returnedEth: 0.22, netPnlEth: 0.12, pnlPct: 120, reason: 'TP', txHash: '0x1', closedAt: 1000 },
+    ],
+  })
+  assert.equal(hist.netChangeEth, 0.12)
+  assert.equal(hist.points.length, 3)
+
+  const fleetAudit = inspectFleetSecurityStatus({
+    execMode: 'LIVE_REAL_MONEY',
+    walletConnected: true,
+    ethUsd: 1500,
+    unlockedAddresses: ['0x0000000000000000000000000000000000000002'],
+    walletBalances: {
+      '0x0000000000000000000000000000000000000001': '0.5',
+      '0x0000000000000000000000000000000000000002': '0.3',
+    },
+    wallets: shooterPool.slice(0, 2),
+  })
+  assert.equal(fleetAudit.armedSignerCount, 1)
+  assert.equal(fleetAudit.lockedBotCount, 1)
 })

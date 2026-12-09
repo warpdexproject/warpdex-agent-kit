@@ -1,6 +1,6 @@
 # Security Model — Non-Custodial Execution & Transparency
 
-WarpDEX Agent AI is engineered around strict **self-custody** and **zero server-side private key exposure** on **Robinhood Mainnet (Chain ID `4663`)**.
+WarpDEX Agent Kit is engineered around strict **self-custody** and **zero server-side private key exposure** on **Robinhood Mainnet (Chain ID `4663`)**.
 
 ## 1. Browser RAM-Only Signer Vault
 - Generated and imported EVM private keys (`vault-engine/agent-wallet-vault.ts`) remain strictly in **volatile browser session RAM** (or caller process memory in CLI/Node SDK integrations).

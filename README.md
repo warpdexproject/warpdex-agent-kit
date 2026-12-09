@@ -63,10 +63,10 @@ warpdex-agent-kit/
 ├── packages/
 │   ├── onchain-core/                       # Zero-dependency ESM encoders, topic decoders & launchpad scoring
 │   │   ├── contracts.js                    # Pure-JS ABI encoders + buildWarpdexSnipeTx()
-│   │   ├── scoring.js                      # ATH, velocity, holder/whale risk & launchpad log parsers
-│   │   └── migrations/                     # PostgreSQL wallet profile schema
+│   │   ├── scoring.js                      # ATH, velocity, holder/whale risk, Pons Dev/Copy-Trader & launchpad log parsers
+│   │   └── migrations/                     # PostgreSQL wallet profile & saved smart-wallets schemas (`009`, `010`)
 │   └── vault-engine/                       # RAM-only key generation, allocation planner & viem tx executor
-│       ├── agent-engine.ts                 # Multi-wallet paper simulator, entry gates & sweep planner
+│       ├── agent-engine.ts                 # Multi-wallet paper simulator, Amateur Autopilot presets, entry gates & sweep planner
 │       └── agent-wallet-vault.ts           # executeWarpdexTx(), buildLocalKeyTxParams(), sendLocalKeyTransaction()
 ├── skills/
 │   └── warpdex-agent-trade/SKILL.md        # Non-custodial agent runbook & selector reference
@@ -187,7 +187,8 @@ The returned `{ to, data, value }` transaction payload targets **`0xfD17b82C7896
 - **No Unbounded Approvals Inside Contract:** `WarpdexAggregator` resets ERC20 router allowances back to `0` after swaps complete.
 - **Strict Reentrancy & Deadline Protection:** All swap entrypoints use `nonReentrant` and revert if `block.timestamp > deadline`.
 - **Router Whitelist:** `isWhitelistedMetaRouter()` verifies target aggregator/router addresses prior to signing.
-- **3-Layer Rug, Honeypot & High-Tax Guard:** `scoreTokenIntel()` flags `sellBlocked` honeypots and `>15%` single / `>20%` combined tax traps as `Grade F / High Risk` (score capped `<= 24`), caps elevated `>4%` tax or zero-sell anomalies `<= 54`, and pairs with `computeMarginCappedOrderEth()`, hybrid anti-minus stop-loss protection, `computeInterceptTargetPrice()` micro-cap precision, `pickShooterWalletsForShot()` randomized execution fleets, and `ensureErc20AllowanceAndSendLocalSell()` exact-amount ERC20 approvals.
+- **3-Layer Rug, Honeypot & High-Tax Guard:** `scoreTokenIntel()` flags `sellBlocked` honeypots and `>15%` single / `>20%` combined tax traps as `Grade F / High Risk` (score capped `<= 24`), caps elevated `>4%` tax or zero-sell anomalies `<= 54`, and pairs with `computeMarginCappedOrderEth()`, hybrid anti-minus stop-loss protection, `computeInterceptTargetPrice()` micro-cap precision, `pickShooterWalletsForShot()` randomized execution fleets, `evaluateAmateurRealReadiness()` Paper-practice gating & daily drawdown circuit breakers, and `ensureErc20AllowanceAndSendLocalSell()` exact-amount ERC20 approvals.
+- **Software Assistance Disclaimer:** Execution engines and scoring modules provide automated software tools only with **no guarantee of profit or principal return**; all trading decisions, self-custody key safety, and strategy configuration risks rest solely with the operator ([warpdex.site/terms](https://warpdex.site/terms)).
 
 See [SECURITY.md](./SECURITY.md) for responsible disclosure policy.
 

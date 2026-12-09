@@ -372,3 +372,401 @@ export function extractDevLaunchesFromBlock({
 
   return alerts
 }
+
+/** Score a Robinhood Chain (#4663) trader wallet across all launchpads & DEXs for Copy-Trade eligibility (0-100). */
+export function analyzeTraderProfileForCopy({
+  address: rawAddress,
+  portfolio = null,
+  leaderboardRow = null,
+  isContract = null,
+}) {
+  const walletAddress = addr(rawAddress ?? portfolio?.address ?? leaderboardRow?.address)
+  if (!walletAddress) return null
+
+  const holdings = Array.isArray(portfolio?.holdings) ? portfolio.holdings : []
+  const trades = Array.isArray(portfolio?.trades) ? portfolio.trades : []
+  const valuedHoldings = holdings.filter(h => num(h.pnlUsd) !== null)
+  const winningHoldings = valuedHoldings.filter(h => Number(h.pnlUsd) > 0)
+
+  const buys = num(portfolio?.buys) ?? num(leaderboardRow?.buys) ?? trades.filter(t => t.side === 'buy').length
+  const sells = num(portfolio?.sells) ?? num(leaderboardRow?.sells) ?? trades.filter(t => t.side === 'sell').length
+  const tradeCount = num(portfolio?.tradeCount) ?? num(leaderboardRow?.trades) ?? buys + sells
+
+  const pnlUsd = num(portfolio?.pnlUsd)
+  const realizedUsd = num(portfolio?.realizedUsd)
+  const unrealizedUsd = num(portfolio?.unrealizedUsd)
+  const volumeUsd = num(portfolio?.volumeUsd) ?? num(leaderboardRow?.volumeUsd)
+  const worthUsd = num(portfolio?.holdingsUsd) ?? num(leaderboardRow?.worthUsd)
+  const worthEth = num(portfolio?.holdingsEth) ?? num(leaderboardRow?.worthEth)
+  const ethUsd = num(portfolio?.ethUsd) ?? 1450
+
+  const ponsHoldings = holdings.filter(h => h.launchpad === 'pons')
+  const ponsTrades = trades.filter(t => t.launchpad === 'pons')
+  const ponsActivityCount = ponsHoldings.length + ponsTrades.length
+
+  const venueSet = new Set()
+  for (const row of [...holdings, ...trades, ...(leaderboardRow?.top ?? [])]) {
+    if (typeof row?.launchpad === 'string' && row.launchpad.trim()) {
+      venueSet.add(row.launchpad.trim().toLowerCase())
+    }
+  }
+  const venues = [...venueSet]
+
+  const winRatePct =
+    valuedHoldings.length > 0 ? Number(((winningHoldings.length / valuedHoldings.length) * 100).toFixed(1)) : null
+  const walletIsContract = isContract !== null ? Boolean(isContract) : Boolean(portfolio?.isContract)
+  const walletKind = walletIsContract ? 'CONTRACT' : 'EOA'
+
+  const effectivePnl = realizedUsd ?? pnlUsd
+  const roiPct =
+    effectivePnl !== null && volumeUsd !== null && volumeUsd > 0
+      ? Number(((effectivePnl / volumeUsd) * 100).toFixed(2))
+      : null
+
+  let score = 38
+  const badges = [walletKind === 'EOA' ? 'EOA Wallet' : 'Contract']
+  const riskFlags = []
+
+  // 1. Profit realization & ROI efficiency (up to +36)
+  if (effectivePnl !== null) {
+    if (effectivePnl >= 1000) {
+      score += 26
+      badges.push('High Profit')
+    } else if (effectivePnl >= 100) {
+      score += 18
+      badges.push('Profitable')
+    } else if (effectivePnl > 0) {
+      score += 11
+      badges.push('Net Positive')
+    } else if (effectivePnl < -250) {
+      score -= 18
+      riskFlags.push('Negative Realized PnL')
+    } else if (effectivePnl < 0) {
+      score -= 8
+    }
+  }
+  if (roiPct !== null) {
+    if (roiPct >= 5) score += 8
+    else if (roiPct <= -10) score -= 8
+  }
+
+  // 2. Win consistency across valued tokens (up to +18)
+  if (winRatePct !== null) {
+    if (winRatePct >= 65 && valuedHoldings.length >= 2) {
+      score += 18
+      badges.push(`${winRatePct}% Win Rate`)
+    } else if (winRatePct >= 50) {
+      score += 10
+    } else if (winRatePct < 25 && valuedHoldings.length >= 3) {
+      score -= 10
+      riskFlags.push('Low Hit Rate')
+    }
+  }
+
+  // 3. Multi-venue activity, two-way exit discipline & EOA vs Contract tuning
+  if (ponsActivityCount >= 3) {
+    score += 8
+    badges.push('Pons Native')
+  } else if (venues.length >= 2) {
+    score += 6
+    badges.push('Multi-DEX')
+  }
+  if (buys >= 3 && sells >= 2) {
+    score += 7
+    badges.push('Two-Way Exit')
+  } else if (buys >= 8 && sells === 0) {
+    score -= 7
+    riskFlags.push('Rarely Realizes Sells')
+  }
+  if ((volumeUsd ?? 0) >= 5000) {
+    score += 5
+    badges.push('High Volume')
+  }
+  if (walletIsContract) {
+    score -= 22
+    riskFlags.push('Smart Contract / Bot (Non-EOA)')
+  }
+
+  const copyScore = clamp(Math.round(score), 0, 100)
+  const copyGrade = copyScore >= 80 ? 'A' : copyScore >= 64 ? 'B' : copyScore >= 46 ? 'C' : copyScore >= 30 ? 'D' : 'F'
+
+  const topTokenMap = new Map()
+  for (const row of [...holdings, ...(leaderboardRow?.top ?? [])]) {
+    const tAddr = addr(row?.address)
+    if (!tAddr || topTokenMap.has(tAddr)) continue
+    topTokenMap.set(tAddr, {
+      address: tAddr,
+      symbol: row.symbol || tAddr.slice(0, 6),
+      launchpad: row.launchpad ?? null,
+      imageUrl: row.imageUrl ?? null,
+    })
+    if (topTokenMap.size >= 4) break
+  }
+
+  // Chronological trade cashflow curve for Historical Chart (oldest -> newest)
+  const chronologicalTrades = [...trades]
+    .filter(t => t && (t.side === 'buy' || t.side === 'sell') && num(t.baseEth) !== null)
+    .sort((a, b) => Date.parse(a.at || '') - Date.parse(b.at || ''))
+    .slice(-24)
+  let runningEth = 0
+  const historicalSeries = chronologicalTrades.map((t, idx) => {
+    const base = Number(t.baseEth) || 0
+    const deltaEth = t.side === 'sell' ? base : -base
+    runningEth = Number((runningEth + deltaEth).toFixed(6))
+    const d = t.at ? new Date(t.at) : null
+    const label = d && !Number.isNaN(d.getTime())
+      ? d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+      : `#${idx + 1}`
+    return {
+      label,
+      symbol: t.symbol || 'TOKEN',
+      venue: t.launchpad || 'dex',
+      side: t.side,
+      valueEth: Number(deltaEth.toFixed(6)),
+      cumValueEth: runningEth,
+      cumValueUsd: Number((runningEth * ethUsd).toFixed(2)),
+    }
+  })
+
+  return {
+    address: walletAddress,
+    role: 'COPY_TRADER',
+    walletKind,
+    isContract: walletIsContract,
+    copyScore,
+    copyGrade,
+    winRatePct,
+    roiPct,
+    realizedUsd,
+    unrealizedUsd,
+    pnlUsd,
+    worthUsd,
+    worthEth,
+    volumeUsd,
+    tradeCount,
+    buys,
+    sells,
+    ponsTradesCount: ponsTrades.length,
+    ponsHoldingsCount: ponsHoldings.length,
+    venues,
+    lastActive: portfolio?.lastActive ?? leaderboardRow?.lastActive ?? null,
+    badges: badges.slice(0, 4),
+    riskFlags,
+    topTokens: [...topTokenMap.values()],
+    historicalSeries,
+  }
+}
+
+/** Evaluate a Pons / Multi-DEX creator wallet across all tokens it deployed (0-100 Dev Trust Score). */
+export function analyzePonsDevProfile({ devAddress: rawDev, launchedTokens = [], isContract = null }) {
+  const devAddress = addr(rawDev)
+  if (!devAddress || !Array.isArray(launchedTokens) || launchedTokens.length === 0) return null
+
+  let healthyCount = 0
+  let trapCount = 0
+  let graduatedCount = 0
+  let totalVolumeUsd = 0
+  let bestMcapUsd = 0
+  const venueSet = new Set()
+  const badges = []
+  const riskFlags = []
+
+  const normalizedTokens = launchedTokens.slice(0, 12).map(t => {
+    const scoreVal = num(t.score) ?? null
+    const mcap = num(t.mcapUsd) ?? 0
+    const vol = num(t.volumeUsd) ?? 0
+    const venue = typeof t.launchpad === 'string' && t.launchpad.trim() ? t.launchpad.trim().toLowerCase() : 'pons'
+    venueSet.add(venue)
+    const buys = num(t.buys24h)
+    const sells = num(t.sells24h)
+    const dumpOrDead = buys !== null && sells !== null && ((buys >= 8 && sells === 0) || (buys + sells >= 15 && sells > buys * 2.5))
+    const isTrap = Boolean(t.isTrap || t.grade === 'F' || (scoreVal !== null && scoreVal < 35) || dumpOrDead)
+    const isGraduated = Boolean(t.graduated || t.directPoolAvailable || (venue !== 'pons' && venue !== ''))
+    if (isTrap) trapCount += 1
+    else healthyCount += 1
+    if (isGraduated) graduatedCount += 1
+    totalVolumeUsd += vol
+    if (mcap > bestMcapUsd) bestMcapUsd = mcap
+    return {
+      address: addr(t.address) || t.address,
+      symbol: t.symbol || 'TOKEN',
+      name: t.name || t.symbol || 'Token',
+      launchpad: venue,
+      imageUrl: t.imageUrl ?? null,
+      mcapUsd: num(t.mcapUsd),
+      volumeUsd: num(t.volumeUsd),
+      score: scoreVal,
+      grade: t.grade ?? null,
+      graduated: isGraduated,
+      isTrap,
+    }
+  })
+
+  const venues = [...venueSet]
+  const walletIsContract = Boolean(isContract)
+  const walletKind = walletIsContract ? 'CONTRACT' : 'EOA'
+
+  let score = 45
+  score += Math.min(26, healthyCount * 12)
+  score += Math.min(18, graduatedCount * 12)
+  score -= Math.min(45, trapCount * 25)
+  if (bestMcapUsd >= 100_000) {
+    score += 12
+    badges.push('$100K+ MCap Launch')
+  } else if (bestMcapUsd >= 25_000) {
+    score += 6
+    badges.push('$25K+ MCap Launch')
+  }
+  if (venues.includes('pons')) badges.push('Pons Launch')
+  if (venues.some(v => v !== 'pons')) badges.push(venues.find(v => v !== 'pons')?.toUpperCase() || 'DEX')
+  if (graduatedCount > 0) badges.push('Pool Active')
+  if (healthyCount >= 2 && trapCount === 0 && !walletIsContract) badges.push('Clean Track Record')
+  if (trapCount > 0) riskFlags.push(`${trapCount} flagged/low-score token(s)`)
+
+  if (walletIsContract) {
+    score -= 20
+    badges.unshift('Contract / Factory')
+    riskFlags.push('Contract or Factory deployer (non-EOA)')
+  } else {
+    badges.unshift('EOA Dev')
+  }
+
+  const devScore = clamp(Math.round(score), 0, 100)
+  const devGrade = devScore >= 80 ? 'A' : devScore >= 64 ? 'B' : devScore >= 46 ? 'C' : devScore >= 30 ? 'D' : 'F'
+  const verdict = walletIsContract
+    ? 'Contract / Factory'
+    : trapCount > 0
+      ? 'Caution Deployer'
+      : devScore >= 75
+        ? 'Verified EOA Builder'
+        : devScore >= 55
+          ? 'Active Dev EOA'
+          : 'Early Dev EOA'
+
+  let cumVol = 0
+  const historicalSeries = normalizedTokens.map(tok => {
+    const vol = tok.volumeUsd ?? 0
+    cumVol = Number((cumVol + vol).toFixed(2))
+    return {
+      label: `$${tok.symbol}`,
+      symbol: tok.symbol,
+      venue: tok.launchpad,
+      mcapUsd: tok.mcapUsd ?? 0,
+      volumeUsd: vol,
+      cumValueUsd: cumVol,
+      graduated: tok.graduated,
+      isTrap: tok.isTrap,
+    }
+  })
+
+  return {
+    address: devAddress,
+    role: 'DEV',
+    walletKind,
+    isContract: walletIsContract,
+    devScore,
+    devGrade,
+    verdict,
+    launchCount: normalizedTokens.length,
+    healthyCount,
+    graduatedCount,
+    trapCount,
+    venues,
+    bestMcapUsd: bestMcapUsd > 0 ? Number(bestMcapUsd.toFixed(2)) : null,
+    totalVolumeUsd: totalVolumeUsd > 0 ? Number(totalVolumeUsd.toFixed(2)) : null,
+    badges: badges.slice(0, 4),
+    riskFlags,
+    tokens: normalizedTokens,
+    historicalSeries,
+  }
+}
+
+/** Detect BUY and SELL swaps executed by watched Copy-Trader wallets inside a #4663 block. */
+export function extractCopyTraderSignalsFromBlock({
+  blockNumber,
+  transactions = [],
+  receiptsByHash = new Map(),
+  watchTraders = [],
+  ignoreTokens = [
+    '0x0000000000000000000000000000000000000000',
+    ROBINHOOD_CONTRACTS.native,
+    ROBINHOOD_CONTRACTS.weth,
+    ROBINHOOD_CONTRACTS.usdg,
+    ROBINHOOD_CONTRACTS.v3Router02,
+    ROBINHOOD_CONTRACTS.universalRouter,
+    ROBINHOOD_CONTRACTS.v3Factory,
+    ROBINHOOD_CONTRACTS.v4PoolManager,
+    ROBINHOOD_CONTRACTS.ponsFactory,
+    ROBINHOOD_CONTRACTS.ponsRouter,
+    ROBINHOOD_CONTRACTS.ponsV2Hook,
+    ROBINHOOD_CONTRACTS.warpdexAggregator,
+  ],
+}) {
+  const watched = new Set(watchTraders.map(addr).filter(Boolean))
+  if (watched.size === 0) return []
+  const ignored = new Set(ignoreTokens.map(addr).filter(Boolean))
+  const knownVenues = new Set([
+    addr(ROBINHOOD_CONTRACTS.warpdexAggregator),
+    addr(ROBINHOOD_CONTRACTS.ponsFactory),
+    addr(ROBINHOOD_CONTRACTS.ponsRouter),
+    addr(ROBINHOOD_CONTRACTS.v3Router02),
+    addr(ROBINHOOD_CONTRACTS.universalRouter),
+    addr(ROBINHOOD_CONTRACTS.metaRouter),
+  ])
+
+  const signals = []
+  for (const tx of transactions) {
+    const hash = typeof tx?.hash === 'string' ? tx.hash.toLowerCase() : null
+    if (!hash) continue
+    const from = addr(tx.from)
+    const to = addr(tx.to)
+    if (!from || !watched.has(from)) continue
+    if (to && !knownVenues.has(to) && (!tx.input || tx.input === '0x')) continue
+
+    const receipt = receiptsByHash.get(hash)
+    if (!receipt || receipt.status === '0x0' || receipt.status === 0 || !Array.isArray(receipt.logs)) continue
+
+    let boughtToken = null
+    let soldToken = null
+    let transferCount = 0
+    for (const log of receipt.logs) {
+      const logAddr = addr(log.address)
+      const topic0 = String(log.topics?.[0] || '').toLowerCase()
+      if (topic0 !== ROBINHOOD_TOPICS.erc20Transfer || (log.topics?.length ?? 0) < 3) continue
+      if (!logAddr || ignored.has(logAddr)) continue
+      transferCount += 1
+      const sender = addr('0x' + String(log.topics[1]).slice(-40))
+      const recipient = addr('0x' + String(log.topics[2]).slice(-40))
+      if (recipient === from && !boughtToken) boughtToken = logAddr
+      if (sender === from && !soldToken) soldToken = logAddr
+    }
+
+    if (transferCount === 0) continue
+    const ethValueWei = tx.value ? BigInt(tx.value) : 0n
+    const side = boughtToken ? 'buy' : soldToken ? 'sell' : null
+    const tokenAddress = boughtToken || soldToken
+    if (!side || !tokenAddress) continue
+
+    const venue =
+      to === addr(ROBINHOOD_CONTRACTS.warpdexAggregator)
+        ? 'aggregator'
+        : to === addr(ROBINHOOD_CONTRACTS.ponsRouter) || to === addr(ROBINHOOD_CONTRACTS.ponsFactory)
+          ? 'pons'
+          : to === addr(ROBINHOOD_CONTRACTS.v3Router02) || to === addr(ROBINHOOD_CONTRACTS.universalRouter)
+            ? 'uniswap_v3'
+            : 'meta_router'
+
+    signals.push({
+      id: `${hash}:${from}:${tokenAddress}:${side}`,
+      traderAddress: from,
+      tokenAddress,
+      side,
+      venue,
+      txHash: hash,
+      blockNumber,
+      ethAmountApprox: ethValueWei > 0n ? Number((Number(ethValueWei) / 1e18).toFixed(5)) : null,
+      source: 'COPY_TRADER_SIGNAL',
+    })
+  }
+  return signals
+}
