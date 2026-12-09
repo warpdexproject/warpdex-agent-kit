@@ -492,7 +492,7 @@ export const STRATEGY_PRESETS: Record<Exclude<StrategyPresetId, 'CUSTOM'>, Omit<
   },
 }
 
-/** Rank scanner feed candidates so deep-pullback + active-flow tokens are inspected first. */
+/** Rank scanner feed candidates so deep-pullback + active healthy two-sided flow tokens are inspected first. */
 export function scoreFeedCandidateForScan(item: {
   change1hPct?: number | null
   priceChange1hPct?: number | null
@@ -505,12 +505,23 @@ export function scoreFeedCandidateForScan(item: {
   const vol = Number(item.volume24hUsd ?? 0) || 0
   const buys = Number(item.buys24h ?? 0) || 0
   const sells = Number(item.sells24h ?? 0) || 0
+  const totalTrades = buys + sells
   let rank = Math.min(25, Math.log10(Math.max(100, vol)) * 4)
-  // Favor healthy pullbacks (-2% to -25%) or early curls (+1% to +18%) over vertical +50% pumps
-  if (chg1h >= -22 && chg1h <= 18) rank += 30
+  // Favor healthy pullbacks (-20% to +15%) or early curls over extended >+55% vertical pumps or steep crashes
+  if (chg1h >= -20 && chg1h <= 15) rank += 30
   else if (chg1h > 55) rank -= 35
+  else if (chg1h < -45) rank -= 22
   else if (chg1h < -35) rank -= 10
-  if (buys > 0 && buys >= sells) rank += 12
+  // Penalize dead pools & zero-sell honeypot patterns; reward two-sided healthy accumulation
+  if (totalTrades > 0 && totalTrades < 4) rank -= 20
+  if (buys >= 8 && sells === 0) rank -= 30
+  if (buys >= 5 && sells >= 2) {
+    const buyRatio = buys / Math.max(1, totalTrades)
+    if (buyRatio >= 0.5 && buyRatio <= 0.85) rank += 14
+    else if (buyRatio > 0.45) rank += 6
+  } else if (buys > 0 && buys >= sells) {
+    rank += 10
+  }
   return rank
 }
 
@@ -537,9 +548,23 @@ export function evaluateEntryGate(
     reasons.push(intel.tax.sellBlocked ? 'Honeypot trap detected: sell route is blocked/unavailable.' : 'Contract reports trading paused or closed.')
     hardBlock = true
   }
-  if (intel.tax.riskLevel === 'HIGH_RISK' || intel.tax.buyTaxPct > 20 || intel.tax.sellTaxPct > 20) {
+  const buyTaxPct = Number(intel.tax.buyTaxPct) || 0
+  const sellTaxPct = Number(intel.tax.sellTaxPct) || 0
+  const roundTripTaxPct = buyTaxPct + sellTaxPct
+  const taxUnverified = /unverified|skipped/i.test(intel.tax.summary || '')
+  if (
+    intel.tax.riskLevel === 'HIGH_RISK' ||
+    intel.score.grade === 'F' ||
+    buyTaxPct > 15 ||
+    sellTaxPct > 15 ||
+    roundTripTaxPct > 20
+  ) {
     reasons.push(`High tax / trap detected (${intel.tax.summary}).`)
     hardBlock = true
+  } else if (buyTaxPct > 4 || sellTaxPct > 4 || roundTripTaxPct > 6) {
+    reasons.push(`Combined round-trip tax ${roundTripTaxPct.toFixed(1)}% exceeds safe entry threshold (max 4% each / 6% RT).`)
+  } else if (taxUnverified) {
+    reasons.push('Tax verification incomplete (RPC slow) — wait for clean tax audit.')
   }
   if (strategy.minAiScore > 0 && intel.score.score < strategy.minAiScore) {
     reasons.push(`AI Score ${intel.score.score}/100 is below your Min Score Gate (${strategy.minAiScore}).`)
@@ -591,6 +616,8 @@ export function evaluateBuyLowOpportunity(
   const sells = intel.market.sells24h
   const liquidityScore = intel.score.breakdown.liquidity
   const flowScore = intel.score.breakdown.flow
+  const roundTripTaxPct = (Number(intel.tax.buyTaxPct) || 0) + (Number(intel.tax.sellTaxPct) || 0)
+  const trades24h = intel.market.trades24h ?? ((buys ?? 0) + (sells ?? 0))
 
   if (strategy.buyLowOnly === false) {
     return {
@@ -601,13 +628,50 @@ export function evaluateBuyLowOpportunity(
     }
   }
 
-  // Avoid illiquid traps except fresh Pons curves with active reserve
-  if (liquidityScore < 8 && !intel.routes.ponsCurve.available) {
+  // Protect net EV against excessive round-trip entry/exit taxes & zero-sell / sell-wall dumps
+  if (roundTripTaxPct > 4) {
     return {
       eligible: false,
       zone: 'BLOCKED',
       upsideToAthPct,
-      reason: `Liquidity score ${liquidityScore}/25 too thin (high slippage/loss risk).`,
+      reason: `Combined ${roundTripTaxPct.toFixed(1)}% tax erodes profit buffer — skipping.`,
+    }
+  }
+  if (/unverified|skipped/i.test(intel.tax.summary || '')) {
+    return {
+      eligible: false,
+      zone: 'BLOCKED',
+      upsideToAthPct,
+      reason: 'Tax probe incomplete — waiting for clean RPC/router tax confirmation.',
+    }
+  }
+  if (buys !== null && sells !== null && buys >= 6 && sells === 0) {
+    return {
+      eligible: false,
+      zone: 'BLOCKED',
+      upsideToAthPct,
+      reason: `Zero verified sells (${buys}B / 0S) — unproven sellability, skipping.`,
+    }
+  }
+  if (buys !== null && sells !== null && buys + sells >= 15 && sells > buys * 1.9) {
+    return {
+      eligible: false,
+      zone: 'FALLING_KNIFE',
+      upsideToAthPct,
+      reason: `Heavy sell pressure (${buys}B vs ${sells}S) — avoiding dump absorption.`,
+    }
+  }
+
+  // Avoid illiquid traps or dead ghost pools except fresh Pons curves with active reserve
+  if ((liquidityScore < 8 || trades24h < 4) && !intel.routes.ponsCurve.available) {
+    return {
+      eligible: false,
+      zone: 'BLOCKED',
+      upsideToAthPct,
+      reason:
+        trades24h < 4
+          ? `Insufficient organic flow (${trades24h} trades) — waiting for active volume.`
+          : `Liquidity score ${liquidityScore}/25 too thin (high slippage/loss risk).`,
     }
   }
 
@@ -621,7 +685,7 @@ export function evaluateBuyLowOpportunity(
     }
   }
 
-  // Analyze recent candle structure for support bounce vs falling knife
+  // Analyze recent candle structure for support stabilization vs falling knife
   const cs = (intel.candles ?? []).filter(c => Number.isFinite(c.priceEth) && c.priceEth > 0)
   let candleLocalDipPct = 0
   let candleBouncingUp = true
@@ -629,11 +693,12 @@ export function evaluateBuyLowOpportunity(
     const window = cs.slice(-10)
     const cur = window[window.length - 1].priceEth
     const prev = window[window.length - 2].priceEth
+    const avgLast3 = window.slice(-3).reduce((sum, c) => sum + c.priceEth, 0) / 3
     const localHigh = Math.max(...window.map(c => c.priceEth))
     const localLow = Math.min(...window.slice(-6).map(c => c.priceEth))
     candleLocalDipPct = localHigh > 0 ? ((cur - localHigh) / localHigh) * 100 : 0
     const offLowPct = localLow > 0 ? ((cur - localLow) / localLow) * 100 : 0
-    candleBouncingUp = cur >= prev * 0.992 || offLowPct <= 4
+    candleBouncingUp = (cur >= prev * 0.996 && cur >= avgLast3 * 0.995) || offLowPct <= 3.5
   }
 
   // Avoid heavy sell-dominated bleed unless flow & candle bounce stabilize
@@ -695,18 +760,20 @@ export function computeInterceptTargetPrice(
 ): number | null {
   const custom = Number(strategy.customTargetPriceEth)
   if (strategy.customTargetPriceEth.trim() && Number.isFinite(custom) && custom > 0) {
-    return custom
+    return Number(custom.toPrecision(10))
   }
   if (currentPriceEth !== null && Number.isFinite(currentPriceEth) && currentPriceEth > 0) {
-    const dip = Math.max(1, Math.min(90, Number(strategy.interceptDipPct) || 10))
-    return Number((currentPriceEth * (1 - dip / 100)).toFixed(12))
+    const dip = Math.max(0.5, Math.min(90, Number(strategy.interceptDipPct) || 10))
+    return Number((currentPriceEth * (1 - dip / 100)).toPrecision(10))
   }
   return null
 }
 
 export function shouldTriggerInterceptOrder(order: ArmedInterceptOrder, livePriceEth: number | null): boolean {
   if (livePriceEth === null || !Number.isFinite(livePriceEth) || livePriceEth <= 0) return false
-  return livePriceEth <= order.targetPriceEth
+  if (!Number.isFinite(order.targetPriceEth) || order.targetPriceEth <= 0) return false
+  // Allow tiny 5 bps floating tolerance around exact limit target without triggering prematurely
+  return livePriceEth <= order.targetPriceEth * 1.0005
 }
 
 export function computeL2PaperFee(amountEth: number, gasPriceGwei = 0.02, slippageBps = 50) {
@@ -715,13 +782,16 @@ export function computeL2PaperFee(amountEth: number, gasPriceGwei = 0.02, slippa
   const l2GasFeeEth = Number(((180000 * gwei) / 1e9).toFixed(8))
   const l1BlobFeeEth = 0.000004
   const dexSwapFeeEth = Number((amt * 0.003).toFixed(8))
-  const totalFeeEth = Number((l2GasFeeEth + l1BlobFeeEth + dexSwapFeeEth).toFixed(7))
+  // Match WarpdexAggregator on-chain 20 bps (0.20%) fee so Paper PnL mirrors Real #4663 fees
+  const aggregatorFeeEth = Number((amt * 0.002).toFixed(8))
+  const totalFeeEth = Number((l2GasFeeEth + l1BlobFeeEth + dexSwapFeeEth + aggregatorFeeEth).toFixed(7))
   const slippageImpact = Math.max(1, Math.min(2500, slippageBps)) / 10000
   return {
     gasPriceGwei: gwei,
     l2GasFeeEth,
     l1BlobFeeEth,
     dexSwapFeeEth,
+    aggregatorFeeEth,
     totalFeeEth,
     slippageImpact,
     netCostEth: Number((amt + totalFeeEth).toFixed(7)),
@@ -776,8 +846,9 @@ export async function simulateMultiWalletPaperBuy({
       }
       const fee = computeL2PaperFee(amountEth, gasPriceGwei, slippageBps)
       const basePrice = spotPriceEth && spotPriceEth > 0 ? spotPriceEth : 0.00001
-      const entryPriceEth = Number((basePrice * (1 + fee.slippageImpact)).toFixed(12))
-      const pnlPct = Number((-fee.slippageImpact * 100 - 0.3).toFixed(2))
+      const simulatedFillImpact = Math.min(fee.slippageImpact, 0.0025)
+      const entryPriceEth = Number((basePrice * (1 + simulatedFillImpact)).toFixed(12))
+      const pnlPct = Number((-simulatedFillImpact * 100).toFixed(2))
       const pos: AgentPosition = {
         id: `rh-paper-${now}-${idx}-${wallet.id}`,
         mode: 'PAPER_REALISTIC',
@@ -858,25 +929,34 @@ export function evaluatePositionAction(
   if (strategy.autoSellOnMigrated && migrated) {
     return { position: updated, sellReason: 'AUTO_SELL_MIGRATED' }
   }
-  if (pnlPct >= strategy.targetTpPct && !strategy.holdOnVolumeGrowth) {
+  const hardCeilingPct = strategy.targetTpPct * 1.6
+  if (pnlPct >= strategy.targetTpPct && (!strategy.holdOnVolumeGrowth || pnlPct >= hardCeilingPct)) {
     return { position: updated, sellReason: `TAKE_PROFIT_+${strategy.targetTpPct}%` }
   }
   if (strategy.slMode === 'TRAILING_PROFIT_ONLY') {
-    const feeSafeMinFloor = Math.max(0.5, Number(strategy.feeBufferPct ?? 1.5))
-    const lockFloor = Math.max(feeSafeMinFloor, peakPnlPct - strategy.trailingFloorDropPct)
     const antiMinusSl = Math.max(0, Number(strategy.antiMinusSlPct ?? 0))
+    // Protect against flash crashes directly to stop loss even after passing trailing activation
+    if (antiMinusSl > 0 && pnlPct <= -antiMinusSl) {
+      return { position: updated, sellReason: `ANTI_MINUS_SL_-${antiMinusSl}%` }
+    }
+    const feeSafeMinFloor = Math.max(0.5, Number(strategy.feeBufferPct ?? 1.5))
+    const dynamicDrop =
+      strategy.holdOnVolumeGrowth && peakPnlPct >= strategy.targetTpPct
+        ? Math.min(strategy.trailingFloorDropPct, 4)
+        : strategy.trailingFloorDropPct
+    const lockFloor = Math.max(feeSafeMinFloor, peakPnlPct - dynamicDrop)
     // In strict No-Minus mode (antiMinusSl === 0), never realize a losing exit on a trailing gap below feeSafeMinFloor
-    const allowTrailingLock = antiMinusSl > 0 || pnlPct >= feeSafeMinFloor
+    const allowTrailingLock = pnlPct >= feeSafeMinFloor || (antiMinusSl > 0 && pnlPct >= 0)
     if (peakPnlPct >= strategy.trailingActivationPct && pnlPct <= lockFloor && allowTrailingLock) {
       return { position: updated, sellReason: `TRAILING_LOCK_+${lockFloor.toFixed(1)}%` }
     }
-    if (antiMinusSl > 0 && peakPnlPct < strategy.trailingActivationPct && pnlPct <= -antiMinusSl) {
-      return { position: updated, sellReason: `ANTI_MINUS_SL_-${antiMinusSl}%` }
+    if (antiMinusSl > 0 && peakPnlPct >= strategy.trailingActivationPct && pnlPct < 0) {
+      return { position: updated, sellReason: `ANTI_MINUS_SL_${pnlPct.toFixed(1)}%` }
     }
   } else if (pnlPct <= -Math.abs(strategy.fixedSlPct)) {
     return { position: updated, sellReason: `STOP_LOSS_-${Math.abs(strategy.fixedSlPct)}%` }
   }
-  if (pnlPct >= strategy.targetTpPct) {
+  if (pnlPct >= strategy.targetTpPct && !strategy.holdOnVolumeGrowth) {
     return { position: updated, sellReason: `TAKE_PROFIT_+${strategy.targetTpPct}%` }
   }
   return { position: updated, sellReason: null }
@@ -1001,4 +1081,44 @@ export function planWalletDistribution({
     selectedItems,
     totalSweepEth,
   }
+}
+
+export type SnipeShotCountMode = 'ALL' | 'FIXED' | 'RANDOM'
+
+export interface SnipeShotCountConfig {
+  mode: SnipeShotCountMode
+  fixedCount: number
+  minCount: number
+  maxCount: number
+}
+
+/** Pick either all armed wallets, a fixed count, or a randomized Min-Max subset of shooter wallets per snipe. */
+export function pickShooterWalletsForShot(
+  armedWallets: WalletSlot[],
+  config?: Partial<SnipeShotCountConfig> | null,
+  rng: () => number = Math.random,
+): WalletSlot[] {
+  const pool = armedWallets.filter(Boolean)
+  if (pool.length === 0) return []
+  const mode: SnipeShotCountMode = config?.mode ?? 'ALL'
+  if (mode === 'ALL') return pool
+  if (mode === 'FIXED') {
+    const k = Math.max(1, Math.min(pool.length, Math.round(Number(config?.fixedCount) || 1)))
+    return pool.slice(0, k)
+  }
+  const rawMin = Math.round(Number(config?.minCount) || 1)
+  const rawMax = Math.round(Number(config?.maxCount) || pool.length)
+  const lo = Math.max(1, Math.min(pool.length, Math.min(rawMin, rawMax)))
+  const hi = Math.max(lo, Math.min(pool.length, Math.max(rawMin, rawMax)))
+  const span = hi - lo + 1
+  const r = Math.min(0.999999999, Math.max(0, rng()))
+  const targetCount = lo + Math.floor(r * span)
+  const shuffled = [...pool]
+  for (let i = shuffled.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.min(0.999999999, Math.max(0, rng())) * (i + 1))
+    const tmp = shuffled[i]
+    shuffled[i] = shuffled[j]
+    shuffled[j] = tmp
+  }
+  return shuffled.slice(0, targetCount)
 }

@@ -124,7 +124,24 @@ test('ATH metrics and token scoring distinguish clean momentum tokens from high-
   })
   assert.equal(honeyScore.grade, 'F')
   assert.equal(honeyScore.verdict, 'High Risk')
+  assert.ok(honeyScore.score <= 24)
   assert.ok(honeyScore.riskFlags.some(f => f.includes('Sell route unavailable')))
+
+  const zeroSellCaution = scoreTokenIntel({
+    hasBytecode: true,
+    taxInfo: { buyTaxPct: 0, sellTaxPct: 0, paused: false, tradingClosed: false },
+    mcapUsd: 80000,
+    ponsCurve: { ethReserve: 3 },
+    metaRouterAvailable: true,
+    buys24h: 12,
+    sells24h: 0,
+    trades24h: 12,
+    holders: 45,
+    change1hPercent: 18,
+    athMetrics: ath,
+  })
+  assert.ok(zeroSellCaution.score <= 54)
+  assert.ok(zeroSellCaution.riskFlags.some(f => f.includes('Zero verified sells')))
 })
 
 test('extractDevLaunchesFromBlock intercepts both direct dev deploys and relayer launchpad deployments', () => {

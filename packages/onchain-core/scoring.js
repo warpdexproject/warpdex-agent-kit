@@ -84,16 +84,19 @@ export function scoreTokenIntel({
   const buyTax = num(taxInfo?.buyTaxPct) ?? 0
   const sellTax = num(taxInfo?.sellTaxPct) ?? 0
   const maxTax = Math.max(buyTax, sellTax)
+  const totalTax = buyTax + sellTax
+  const taxUnverified = Boolean(taxInfo?.taxUnverified)
   if (hasBytecode) {
-    if (isSellBlocked || maxTax > 20) {
+    if (isSellBlocked || maxTax > 15 || totalTax > 20) {
       riskFlags.push(`High tax / trap risk (${buyTax}%/${sellTax}%)`)
-    } else if (maxTax <= 2) safety += 10
-    else if (maxTax <= 6) safety += 7
-    else if (maxTax <= 15) {
+    } else if (taxUnverified) {
       safety += 3
+      riskFlags.push('Tax verification incomplete (RPC slow)')
+    } else if (maxTax <= 2 && totalTax <= 4) safety += 10
+    else if (maxTax <= 5 && totalTax <= 8) safety += 6
+    else {
+      safety += 2
       riskFlags.push(`Elevated tax (${buyTax}%/${sellTax}%)`)
-    } else {
-      riskFlags.push(`High tax / trap risk (${buyTax}%/${sellTax}%)`)
     }
   }
 
@@ -122,7 +125,13 @@ export function scoreTokenIntel({
 
   if (totalBs > 0) {
     const buyRatio = buys / totalBs
-    if (buyRatio >= 0.52) flow += 8
+    if (buys >= 8 && sells === 0) {
+      flow = 0
+      riskFlags.push('Zero verified sells despite active buys (honeypot caution)')
+    } else if (totalBs >= 15 && sells > buys * 2.0) {
+      flow = Math.min(flow, 2)
+      riskFlags.push(`Extreme sell pressure (${buys}B/${sells}S)`)
+    } else if (buyRatio >= 0.52) flow += 8
     else if (buyRatio >= 0.4) flow += 5
     else {
       flow += 2
@@ -157,9 +166,16 @@ export function scoreTokenIntel({
     momentum += 5
   }
 
-  const total = clamp(Math.round(safety + liquidity + flow + momentum), 0, 100)
+  const rawTotal = clamp(Math.round(safety + liquidity + flow + momentum), 0, 100)
+  const isZeroSellSuspicious = buys >= 8 && sells === 0
+  const isHardF = isPaused || isClosed || isSellBlocked || maxTax > 15 || totalTax > 20 || !hasBytecode
+  const total = isHardF
+    ? clamp(Math.min(rawTotal, 24), 0, 24)
+    : maxTax > 4 || totalTax > 6 || isZeroSellSuspicious || (totalBs >= 15 && sells > buys * 2.0)
+      ? Math.min(rawTotal, 54)
+      : rawTotal
   const grade =
-    isPaused || isClosed || isSellBlocked || maxTax > 20 || !hasBytecode
+    isHardF
       ? 'F'
       : total >= 80
         ? 'A'

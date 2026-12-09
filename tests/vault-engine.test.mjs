@@ -51,6 +51,7 @@ const {
   evaluateBuyLowOpportunity,
   evaluateEntryGate,
   evaluatePositionAction,
+  pickShooterWalletsForShot,
   planWalletDistribution,
   scoreFeedCandidateForScan,
   settleClosedPosition,
@@ -453,4 +454,42 @@ test('hybrid anti-minus stop loss, margin-capped sizing, AI_SWING No-Minus, and 
   )
   assert.equal(honeyVerdict.eligible, false)
   assert.equal(honeyVerdict.zone, 'BLOCKED')
+
+  // Micro-cap precision (toPrecision(10)), 5 bps tolerance, and 0.20% aggregator fee parity
+  const microTarget = computeInterceptTargetPrice(0.0000000412345, { interceptDipPct: 10, customTargetPriceEth: '' })
+  assert.ok(microTarget !== null && microTarget > 0)
+  const microTolOrder = {
+    id: 'ord-micro',
+    mode: 'PAPER_REALISTIC',
+    symbol: 'MICRO',
+    tokenAddress: '0x2222222222222222222222222222222222222222',
+    venue: 'pons_curve',
+    curveAddress: null,
+    referencePriceEth: 0.0000000412345,
+    targetPriceEth: microTarget,
+    dipPct: 10,
+    slippageBps: 100,
+    walletCount: 1,
+    totalEth: 0.005,
+    wallets: [],
+    createdAt: 1,
+  }
+  assert.equal(shouldTriggerInterceptOrder(microTolOrder, microTarget * 1.0003), true)
+  assert.equal(shouldTriggerInterceptOrder(microTolOrder, microTarget * 1.002), false)
+
+  const paperFee = computeL2PaperFee(0.1, 0.02, 50)
+  assert.equal(paperFee.aggregatorFeeEth, 0.0002)
+
+  // Shooter wallet fleet selection: ALL, FIXED, RANDOM Min-Max
+  const shooterPool = [1, 2, 3, 4, 5].map(i => ({
+    id: `s${i}`,
+    label: `Shooter #${i}`,
+    address: `0x000000000000000000000000000000000000000${i}`,
+    amountEth: '0.01',
+    enabled: true,
+  }))
+  assert.equal(pickShooterWalletsForShot(shooterPool, { mode: 'ALL' }).length, 5)
+  assert.equal(pickShooterWalletsForShot(shooterPool, { mode: 'FIXED', fixedCount: 3 }).length, 3)
+  const rndShooters = pickShooterWalletsForShot(shooterPool, { mode: 'RANDOM', minCount: 2, maxCount: 4 }, () => 0.5)
+  assert.ok(rndShooters.length >= 2 && rndShooters.length <= 4)
 })

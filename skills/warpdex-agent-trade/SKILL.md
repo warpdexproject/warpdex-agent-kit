@@ -15,7 +15,7 @@ Use this guide when connecting an external app, CLI bot, or frontend to Robinhoo
    - `migrations/009_agent_wallet_profiles.sql`: Reference PostgreSQL schema proving zero server-side private key persistence.
 
 2. **`packages/vault-engine`** (Pure TypeScript, only `viem` runtime dependency):
-   - `agent-engine.ts`: Multi-wallet paper simulator (`simulateMultiWalletPaperBuy`), Trailing Profit Lock evaluator (`evaluatePositionAction`), AI entry gate (`evaluateEntryGate`), min `$1.50` validator (`validateMinOrderUsd`), randomized balance allocator (`computeRandomWalletAllocations`), and 5-to-1 ETH sweep planner (`planWalletDistribution`).
+   - `agent-engine.ts`: Multi-wallet paper simulator (`simulateMultiWalletPaperBuy`), Trailing Profit Lock evaluator (`evaluatePositionAction`), AI entry gate (`evaluateEntryGate`), micro-cap dip intercept (`computeInterceptTargetPrice` / `shouldTriggerInterceptOrder`), shooter fleet selector (`pickShooterWalletsForShot`), min `$1.50` validator (`validateMinOrderUsd`), randomized balance allocator (`computeRandomWalletAllocations`), and 5-to-1 ETH sweep planner (`planWalletDistribution`).
    - `agent-wallet-vault.ts`: Standalone EVM key generator/importer (`generateEvmWallet`, `importEvmPrivateKey`), balance reader (`readNativeEthBalances`), Meta Router allowlist verifier (`isWhitelistedMetaRouter`), transaction broadcaster (`sendLocalKeyTransaction`), and native ETH sweepers (`sweepLocalKeyNativeEth`, `sweepInjectedNativeEth`) accepting any custom `rpcUrl` (defaults to `https://rpc.mainnet.chain.robinhood.com`).
 
 ## Non-Custodial Guardrails
